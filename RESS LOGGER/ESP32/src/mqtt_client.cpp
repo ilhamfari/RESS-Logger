@@ -1,22 +1,27 @@
 #include "mqtt_client.h"
 #include "config.h"
 #include "ntp_time.h"
+#include "ota_manager.h"
 #include <WiFi.h>
 #include <MQTT.h>
 #include <ArduinoJson.h>
 
 static WiFiClient s_wifi_client;
-static MQTTClient s_mqtt(8192);
+static MQTTClient s_mqtt(16384);
 static SystemConfig s_cfg;
 /* Kept out of loopTask's stack. A local 8192-byte buffer exhausted the
  * Arduino loop task and triggered FreeRTOS's stack-overflow hook. */
-static char s_json_buffer[8192];
+static char s_json_buffer[16384];
 
 static RelayCmdReceivedCallback s_relay_cmd_cb = nullptr;
 static TelemetryDeliveredCallback s_delivered_cb = nullptr;
 
 static uint32_t s_last_reconnect_attempt = 0;
 static uint32_t s_last_wait_log = 0;
+static bool s_status_publish_suppressed = false;
+static const uint32_t MQTT_RECONNECT_INTERVAL_MS = 15000UL;
+static const uint32_t MQTT_CONNECT_TIMEOUT_MS = 1500UL;
+static const uint32_t MQTT_ACK_TIMEOUT_MS = 5000UL;
 
 static const char *returnCodeText(int rc) {
     switch (rc) {
@@ -33,28 +38,21 @@ static const char *returnCodeText(int rc) {
 static const char *lastErrorText(lwmqtt_err_t e) {
     switch (e) {
     case LWMQTT_SUCCESS: return "none";
+    case LWMQTT_BUFFER_TOO_SHORT: return "MQTT packet buffer too short";
+    case LWMQTT_VARNUM_OVERFLOW: return "MQTT variable number overflow";
     case LWMQTT_NETWORK_FAILED_CONNECT: return "TCP connect failed (host/port/firewall)";
     case LWMQTT_NETWORK_TIMEOUT: return "network timeout (no CONNACK)";
     case LWMQTT_NETWORK_FAILED_READ: return "network read failed (broker closed connection)";
     case LWMQTT_NETWORK_FAILED_WRITE: return "network write failed";
+    case LWMQTT_REMAINING_LENGTH_OVERFLOW: return "MQTT remaining length overflow";
+    case LWMQTT_REMAINING_LENGTH_MISMATCH: return "MQTT remaining length mismatch";
+    case LWMQTT_MISSING_OR_WRONG_PACKET: return "missing or unexpected MQTT ACK packet";
     case LWMQTT_CONNECTION_DENIED: return "connection denied by broker";
+    case LWMQTT_FAILED_SUBSCRIPTION: return "broker rejected subscription (ACL)";
+    case LWMQTT_SUBACK_ARRAY_OVERFLOW: return "SUBACK array overflow";
+    case LWMQTT_PONG_TIMEOUT: return "PING response timeout";
     default: return "other";
     }
-}
-
-// Plain TCP probe, to tell "network/port problem" apart from "login problem".
-static void probeBroker(const char *host, uint16_t port) {
-    IPAddress ip;
-    if (!WiFi.hostByName(host, ip)) {
-        Serial.printf("[MQTT] DNS lookup of %s FAILED (router has no DNS/internet?)\r\n", host);
-        return;
-    }
-    WiFiClient probe;
-    bool ok = probe.connect(ip, port, 4000);
-    Serial.printf("[MQTT] probe %s (%s):%u -> TCP %s\r\n", host, ip.toString().c_str(), port,
-                  ok ? "OK (port reachable, so the problem is login/protocol)"
-                     : "FAILED (port blocked or broker down)");
-    probe.stop();
 }
 
 namespace {
@@ -71,6 +69,33 @@ struct DataAdder {
 };
 } // namespace
 
+static bool addGenericBatches(JsonArray &batch, const TelemetrySnapshot &snap, uint32_t epoch_ts) {
+    bool generic = snap.config_revision != 0U;
+    for (uint8_t slot = 0; slot < MODBUS_DEVICE_SLOTS; ++slot) {
+        const GenericDeviceTelemetry &d = snap.modbus[slot];
+        if (!d.enabled) continue;
+        generic = true;
+        JsonObject device = batch.add<JsonObject>();
+        device["d"] = d.device_key;
+        device["ts"] = epoch_ts;
+        JsonArray data = device["data"].to<JsonArray>();
+        DataAdder add(data);
+        for (uint8_t i = 0; i < d.point_count; ++i) {
+            const GenericPointTelemetry &p = d.points[i];
+            if (!p.valid || p.key[0] == '\0') continue;
+            switch (p.type) {
+            case GenericValueType::U32: add(p.key, p.value.u32); break;
+            case GenericValueType::I32: add(p.key, p.value.i32); break;
+            case GenericValueType::FLOAT: add(p.key, p.value.real); break;
+            case GenericValueType::TEXT: add(p.key, p.value.text); break;
+            default: break;
+            }
+        }
+        if (data.size() == 0U) batch.remove(batch.size() - 1U);
+    }
+    return generic;
+}
+
 void MQTTManager::setOnRelayCmd(RelayCmdReceivedCallback cb) {
     s_relay_cmd_cb = cb;
 }
@@ -86,17 +111,26 @@ void MQTTManager::reloadConfig(const SystemConfig &cfg) {
     }
     s_mqtt.begin(s_cfg.mqtt_server, s_cfg.mqtt_port, s_wifi_client);
     s_last_reconnect_attempt = 0;
+    s_status_publish_suppressed = false;
 }
 
 void MQTTManager::init(const SystemConfig &cfg) {
     s_cfg = cfg;
     s_mqtt.begin(s_cfg.mqtt_server, s_cfg.mqtt_port, s_wifi_client);
     s_mqtt.onMessage(onMqttMessage);
-    s_mqtt.setOptions(60, true, 5000); // 60s keepalive, cleanSession = true, 5000ms timeout
+    // Keep failed broker attempts short because MQTT and HTTP share loopTask.
+    s_mqtt.setOptions(60, true, MQTT_CONNECT_TIMEOUT_MS);
 }
 
 bool MQTTManager::isConnected() {
     return s_mqtt.connected();
+}
+
+bool MQTTManager::publishOtaResponse(const String &message) {
+    if (!s_mqtt.connected() || message.length() == 0) return false;
+    Serial.printf("[MQTT-TX] OTA response to %s: %s\r\n",
+                  s_cfg.topic_cmd, message.c_str());
+    return s_mqtt.publish(s_cfg.topic_cmd, message, false, 1);
 }
 
 void MQTTManager::connect() {
@@ -116,6 +150,9 @@ void MQTTManager::connect() {
     Serial.printf("[MQTT] Connecting to %s:%u as %s...\r\n",
                   s_cfg.mqtt_server, s_cfg.mqtt_port, s_cfg.board_id);
 
+    // Bound TCP/CONNACK waits so an offline broker cannot stall the web UI.
+    s_mqtt.setTimeout(MQTT_CONNECT_TIMEOUT_MS);
+
     // 1. Prepare LWT Payload
     char will_payload[128];
     snprintf(will_payload, sizeof(will_payload),
@@ -134,7 +171,31 @@ void MQTTManager::connect() {
     if (connected) {
         Serial.println("[MQTT] Connected successfully!");
 
-        // 4. Publish Online Status: Retained = true, QoS = 1
+        // QoS 1 publish/subscribe operations need enough time for PUBACK and
+        // SUBACK, especially across a WAN. This does not lengthen TCP retries;
+        // connect() resets the shorter timeout before every new attempt.
+        s_mqtt.setTimeout(MQTT_ACK_TIMEOUT_MS);
+
+        // Subscribe before publishing status. Some broker ACLs allow the
+        // command topic but close the connection when status is published.
+        // In that case the next reconnect can keep command reception alive by
+        // suppressing only the optional online-status publish.
+        bool sub_ok = s_mqtt.subscribe(s_cfg.topic_cmd, 1);
+        Serial.printf("[MQTT] Subscribed to %s (%s)\r\n",
+                      s_cfg.topic_cmd, sub_ok ? "OK" : "FAILED");
+        if (!sub_ok) {
+            lwmqtt_err_t error = s_mqtt.lastError();
+            Serial.printf("[MQTT] Subscribe error=%d (%s)\r\n",
+                          (int)error, lastErrorText(error));
+            return;
+        }
+
+        if (s_status_publish_suppressed) {
+            Serial.println("[MQTT] Online status publish skipped after previous broker rejection");
+            return;
+        }
+
+        // Publish Online Status: Retained = true, QoS = 1
         uint32_t ts = NTPTimeManager::getEpochSeconds();
         char online_payload[256];
         snprintf(online_payload, sizeof(online_payload),
@@ -144,11 +205,13 @@ void MQTTManager::connect() {
         bool status_ok = s_mqtt.publish(s_cfg.topic_status, online_payload, true, 1);
         Serial.printf("[MQTT] Status publish %s to %s\r\n",
                       status_ok ? "OK" : "FAILED", s_cfg.topic_status);
-
-        // 5. Subscribe to Command topic: QoS = 1
-        bool sub_ok = s_mqtt.subscribe(s_cfg.topic_cmd, 1);
-        Serial.printf("[MQTT] Subscribed to %s (%s)\r\n",
-                      s_cfg.topic_cmd, sub_ok ? "OK" : "FAILED");
+        if (!status_ok) {
+            lwmqtt_err_t error = s_mqtt.lastError();
+            s_status_publish_suppressed = true;
+            Serial.printf("[MQTT] Status publish error=%d (%s); will reconnect without status publish\r\n",
+                          (int)error, lastErrorText(error));
+            return;
+        }
     } else {
         int rc = (int)s_mqtt.returnCode();
         lwmqtt_err_t le = s_mqtt.lastError();
@@ -156,17 +219,58 @@ void MQTTManager::connect() {
                       rc, returnCodeText(rc), (int)le, lastErrorText(le));
         Serial.printf("[MQTT] used host=%s port=%u clientId=%s user=%s\r\n", s_cfg.mqtt_server,
                       s_cfg.mqtt_port, s_cfg.board_id, user);
-        if (le == LWMQTT_NETWORK_FAILED_CONNECT || le == LWMQTT_NETWORK_TIMEOUT) {
-            probeBroker(s_cfg.mqtt_server, s_cfg.mqtt_port);
-        }
     }
 }
 
 void MQTTManager::onMqttMessage(String &topic, String &payload) {
     Serial.printf("[MQTT-RX] Topic: %s, Payload: %s\r\n", topic.c_str(), payload.c_str());
 
+    String trimmed = payload;
+    trimmed.trim();
+
     JsonDocument doc;
     DeserializationError err = deserializeJson(doc, payload);
+
+    bool is_fw_update = trimmed.equalsIgnoreCase("fwupdate");
+    String request_id;
+    String target;
+
+    if (!err) {
+        if (doc.is<const char *>()) {
+            const char *command = doc.as<const char *>();
+            is_fw_update = command && String(command).equalsIgnoreCase("fwupdate");
+        } else if (doc.is<JsonObject>()) {
+            String command = doc["cmd"] | "";
+            is_fw_update = command.equalsIgnoreCase("fwupdate");
+            request_id = String(doc["requestId"] | "");
+            target = String(doc["target"] | "");
+        }
+    }
+
+    if (is_fw_update && topic == s_cfg.topic_cmd) {
+        if (target.length() > 0 && target != s_cfg.board_id) {
+            Serial.printf("[OTA] Ignoring update targeted at '%s'\r\n", target.c_str());
+            return;
+        }
+
+        if (OTAManager::requestRemoteUpdate(request_id)) {
+            String response = "FW update accepted for " + String(s_cfg.board_id) +
+                              "\ncurrent version: " FIRMWARE_VERSION +
+                              "\nchecking remote firmware...";
+            publishOtaResponse(response);
+        } else {
+            String response = "FW update rejected for " + String(s_cfg.board_id) +
+                              "\nversion: " FIRMWARE_VERSION +
+                              "\nreason: " + OTAManager::lastError();
+            publishOtaResponse(response);
+        }
+        return;
+    }
+
+    // The broker may echo our response because this device publishes and
+    // subscribes to the same command topic. Never parse it as a command.
+    if (trimmed.startsWith("FW update ")) return;
+
     if (err) {
         Serial.printf("[MQTT-RX] JSON parse failed: %s\r\n", err.c_str());
         return;
@@ -218,9 +322,16 @@ void MQTTManager::process() {
 
     if (!s_mqtt.connected()) {
         uint32_t now = millis();
-        if (now - s_last_reconnect_attempt >= 5000) {
+        if (now - s_last_reconnect_attempt >= MQTT_RECONNECT_INTERVAL_MS) {
             s_last_reconnect_attempt = now;
             connect();
+        }
+    }
+
+    if (s_mqtt.connected()) {
+        String ota_message;
+        if (OTAManager::peekMqttMessage(ota_message) && publishOtaResponse(ota_message)) {
+            OTAManager::acknowledgeMqttMessage();
         }
     }
 }
@@ -243,14 +354,16 @@ bool MQTTManager::publishTelemetry(const TelemetrySnapshot &snap, uint32_t epoch
     doc["seq"] = seq_text;
 
     JsonArray batch = doc["batch"].to<JsonArray>();
+    bool generic = addGenericBatches(batch, snap, epoch_ts);
 
-    JsonObject inverter = batch.add<JsonObject>();
-    inverter["d"] = "inv_gw";
-    inverter["ts"] = epoch_ts;
-    JsonArray inverter_data = inverter["data"].to<JsonArray>();
-    DataAdder addInverter(inverter_data);
+    if (!generic) {
+        JsonObject inverter = batch.add<JsonObject>();
+        inverter["d"] = "inv_gw";
+        inverter["ts"] = epoch_ts;
+        JsonArray inverter_data = inverter["data"].to<JsonArray>();
+        DataAdder addInverter(inverter_data);
 
-    const GoodWeTelemetry &g = snap.goodwe;
+        const GoodWeTelemetry &g = snap.goodwe;
 #define ADD_VAL(flag,key,value) do { if (flag) addInverter(key,value); } while(0)
     ADD_VAL(g.has_device_serial,"device_serial",g.device_serial);
     ADD_VAL(g.has_device_type,"device_type",g.device_type);
@@ -288,8 +401,9 @@ bool MQTTManager::publishTelemetry(const TelemetrySnapshot &snap, uint32_t epoch
     ADD_VAL(g.has_energy_today,"energy_today",g.energy_today);
 #undef ADD_VAL
 
-    if (inverter_data.size() == 0U) {
-        batch.remove(0U);
+        if (inverter_data.size() == 0U) {
+            batch.remove(batch.size() - 1U);
+        }
     }
 
     if (snap.gateway.valid) {
@@ -301,7 +415,7 @@ bool MQTTManager::publishTelemetry(const TelemetrySnapshot &snap, uint32_t epoch
         addGateway("rssi", snap.gateway.rssi);
         addGateway("uptime", snap.gateway.uptime);
         if (snap.gateway.fw_version[0] != '\0') {
-            addGateway("fw_version", snap.gateway.fw_version);
+            addGateway("fw", snap.gateway.fw_version);
         }
     }
 

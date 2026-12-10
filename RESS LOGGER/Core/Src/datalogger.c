@@ -11,6 +11,7 @@
 #define DL_QUEUE_DIR "GWPEND"
 #define DL_ROW_SIZE 2048U
 #define DL_COLUMN_COUNT 45U
+#define DL_GENERIC_MAGIC 0x434D5131UL /* "CMQ1" */
 
 #define CSV_HEADER \
  "timestamp,epoch,seq,device_serial,device_type,error_code,operating_hours_total,working_status," \
@@ -24,6 +25,24 @@
 static bool s_mounted, s_mount_tried;
 static uint32_t s_last_mount_try, s_fattime, s_rows_written, s_rows_sent;
 static char s_row[DL_ROW_SIZE];
+
+typedef struct
+{
+    uint32_t magic;
+    uint16_t version;
+    uint16_t size;
+    uint32_t seq;
+    uint32_t epoch;
+    DS3231_Time_t time;
+    CM_Snapshot_t modbus;
+    bool gateway_health_valid;
+    int16_t gateway_rssi;
+    uint32_t gateway_uptime;
+    char gateway_fw_version[16];
+    uint8_t relays;
+} DL_GenericRecord_t;
+
+static DL_GenericRecord_t s_generic_record;
 
 void DataLogger_Init(void)
 {
@@ -122,9 +141,105 @@ static bool WriteQueue(uint32_t seq, const char *csv_path, uint32_t offset,
     return fr == FR_OK && fc == FR_OK;
 }
 
+static bool WriteGenericQueue(const RessSnapshot_t *s)
+{
+    char path[32];
+    snprintf(path, sizeof(path), "%s%s/%08lX.BUF", USERPath, DL_QUEUE_DIR,
+             (unsigned long)s->seq);
+    memset(&s_generic_record, 0, sizeof(s_generic_record));
+    s_generic_record.magic = DL_GENERIC_MAGIC;
+    s_generic_record.version = 1U;
+    s_generic_record.size = (uint16_t)sizeof(s_generic_record);
+    s_generic_record.seq = s->seq;
+    s_generic_record.epoch = s->epoch;
+    s_generic_record.time = s->time;
+    s_generic_record.modbus = s->modbus;
+    s_generic_record.gateway_health_valid = s->gateway_health_valid;
+    s_generic_record.gateway_rssi = s->gateway_rssi;
+    s_generic_record.gateway_uptime = s->gateway_uptime;
+    snprintf(s_generic_record.gateway_fw_version, sizeof(s_generic_record.gateway_fw_version),
+             "%s", s->gateway_fw_version);
+    s_generic_record.relays = s->relays;
+
+    FIL f; UINT bw = 0U;
+    FRESULT fr = f_open(&f, path, FA_CREATE_ALWAYS | FA_WRITE);
+    bool opened = fr == FR_OK;
+    static const char marker[] = "GENERIC\n";
+    if (fr == FR_OK) { fr = f_write(&f, marker, sizeof(marker) - 1U, &bw); if (bw != sizeof(marker) - 1U) fr = FR_DISK_ERR; }
+    if (fr == FR_OK) { fr = f_write(&f, &s_generic_record, sizeof(s_generic_record), &bw); if (bw != sizeof(s_generic_record)) fr = FR_DISK_ERR; }
+    if (fr == FR_OK) fr = f_sync(&f);
+    FRESULT fc = opened ? f_close(&f) : fr;
+    return fr == FR_OK && fc == FR_OK;
+}
+
+static bool WriteGenericCsv(const RessSnapshot_t *s)
+{
+    char path[40];
+    snprintf(path, sizeof(path), "%s%s/%04u%02u%02u_R%04lu.CSV", USERPath, DL_LOG_DIR,
+             (unsigned)s->time.year, (unsigned)s->time.month, (unsigned)s->time.date,
+             (unsigned long)s->modbus.revision);
+    FIL f; UINT bw = 0U;
+    FRESULT fr = f_open(&f, path, FA_OPEN_ALWAYS | FA_WRITE);
+    bool opened = fr == FR_OK;
+    if (fr == FR_OK) fr = f_lseek(&f, f_size(&f));
+    static const char header[] = "timestamp,epoch,seq,config_revision,slot,device,key,type,value\r\n";
+    if (fr == FR_OK && f_size(&f) == 0U)
+    {
+        fr = f_write(&f, header, sizeof(header) - 1U, &bw);
+        if (bw != sizeof(header) - 1U) fr = FR_DISK_ERR;
+    }
+
+    for (uint8_t slot = 0U; fr == FR_OK && slot < CM_MAX_DEVICES; slot++)
+    {
+        const CM_DeviceSnapshot_t *d = &s->modbus.devices[slot];
+        if (!d->enabled) continue;
+        for (uint8_t i = 0U; fr == FR_OK && i < d->point_count; i++)
+        {
+            const CM_PointConfig_t *cfg = &d->points[i];
+            const CM_PointValue_t *v = &d->values[i];
+            if (!cfg->enabled || !cfg->publish || !v->valid) continue;
+            char value[72], type = '?';
+            switch (v->type)
+            {
+            case CM_VALUE_U32: type = 'U'; snprintf(value, sizeof(value), "%lu", (unsigned long)v->value.u32); break;
+            case CM_VALUE_I32: type = 'I'; snprintf(value, sizeof(value), "%ld", (long)v->value.i32); break;
+            case CM_VALUE_FLOAT: type = 'F'; RESS_FmtFixed(value, sizeof(value), v->value.real, v->decimals); break;
+            case CM_VALUE_TEXT: type = 'S'; snprintf(value, sizeof(value), "%s", v->value.text); break;
+            default: continue;
+            }
+            int n = snprintf(s_row, sizeof(s_row),
+                "%04u-%02u-%02u %02u:%02u:%02u,%lu,%lu,%lu,%u,%s,%s,%c,%s\r\n",
+                (unsigned)s->time.year, (unsigned)s->time.month, (unsigned)s->time.date,
+                (unsigned)s->time.hour, (unsigned)s->time.minute, (unsigned)s->time.second,
+                (unsigned long)s->epoch, (unsigned long)s->seq,
+                (unsigned long)s->modbus.revision, (unsigned)(slot + 1U), d->device_key,
+                cfg->key, type, value);
+            if (n <= 0 || (size_t)n >= sizeof(s_row)) { fr = FR_INVALID_PARAMETER; break; }
+            fr = f_write(&f, s_row, (UINT)n, &bw);
+            if (bw != (UINT)n) fr = FR_DISK_ERR;
+        }
+    }
+    if (fr == FR_OK) fr = f_sync(&f);
+    FRESULT fc = opened ? f_close(&f) : fr;
+    return fr == FR_OK && fc == FR_OK;
+}
+
 bool DataLogger_WriteSnapshot(const RessSnapshot_t *s)
 {
     if (s == NULL || !s->time_valid || !EnsureMounted() || !EnsureDirectories()) return false;
+    if (s->modbus.revision != 0U || s->modbus.device_count != 0U)
+    {
+        if (!WriteGenericCsv(s) || !WriteGenericQueue(s))
+        {
+            RESS_LOG("LOGGER", "generic write/queue failed seq=%lu", (unsigned long)s->seq);
+            InvalidateMount();
+            return false;
+        }
+        s_rows_written++;
+        RESS_LOG("LOGGER", "saved generic seq=%lu cfg=%lu", (unsigned long)s->seq,
+                 (unsigned long)s->modbus.revision);
+        return true;
+    }
     size_t sent_index;
     int row_len = BuildRow(s_row, sizeof(s_row), s, &sent_index);
     if (row_len <= 0) { RESS_LOG("LOGGER", "CSV row overflow"); return false; }
@@ -175,6 +290,17 @@ bool DataLogger_MarkSent(uint32_t seq)
     char qp[32], cp[32]; uint32_t offset;
     snprintf(qp, sizeof(qp), "%s%s/%08lX.BUF", USERPath, DL_QUEUE_DIR, (unsigned long)seq);
     FIL q; FRESULT fr = f_open(&q, qp, FA_READ);
+    char first[64] = "";
+    bool have_first = fr == FR_OK && f_gets(first, (int)sizeof(first), &q) != NULL;
+    if (have_first && strncmp(first, "GENERIC", 7U) == 0)
+    {
+        (void)f_close(&q);
+        if (f_unlink(qp) != FR_OK) return false;
+        s_rows_sent++;
+        RESS_LOG("LOGGER", "acknowledged generic seq=%lu", (unsigned long)seq);
+        return true;
+    }
+    if (fr == FR_OK) (void)f_lseek(&q, 0U);
     bool ok = fr == FR_OK && ReadQueueHeader(&q, cp, sizeof(cp), &offset);
     if (fr == FR_OK) (void)f_close(&q);
     if (!ok) return false;
@@ -253,7 +379,35 @@ bool DataLogger_LoadOldestPending(RessSnapshot_t *out)
     }
     (void)f_closedir(&d); if (oldest[0] == '\0') return false;
     char p[40]; snprintf(p,sizeof(p),"%s/%s",dp,oldest); FIL f; fr=f_open(&f,p,FA_READ); if(fr!=FR_OK)return false;
-    bool ok = ReadQueueHeader(&f,NULL,0U,NULL) && f_gets(s_row,(int)sizeof(s_row),&f)!=NULL && ParseRow(s_row,out);
+    char first[64] = "";
+    bool ok = f_gets(first, (int)sizeof(first), &f) != NULL;
+    if (ok && strncmp(first, "GENERIC", 7U) == 0)
+    {
+        UINT br = 0U;
+        ok = f_read(&f, &s_generic_record, sizeof(s_generic_record), &br) == FR_OK &&
+             br == sizeof(s_generic_record) && s_generic_record.magic == DL_GENERIC_MAGIC &&
+             s_generic_record.version == 1U && s_generic_record.size == sizeof(s_generic_record);
+        if (ok)
+        {
+            memset(out, 0, sizeof(*out));
+            out->valid = out->time_valid = out->replayed = true;
+            out->seq = s_generic_record.seq;
+            out->epoch = s_generic_record.epoch;
+            out->time = s_generic_record.time;
+            out->modbus = s_generic_record.modbus;
+            out->gateway_health_valid = s_generic_record.gateway_health_valid;
+            out->gateway_rssi = s_generic_record.gateway_rssi;
+            out->gateway_uptime = s_generic_record.gateway_uptime;
+            snprintf(out->gateway_fw_version, sizeof(out->gateway_fw_version), "%s",
+                     s_generic_record.gateway_fw_version);
+            out->relays = s_generic_record.relays;
+        }
+    }
+    else
+    {
+        (void)f_lseek(&f, 0U);
+        ok = ReadQueueHeader(&f,NULL,0U,NULL) && f_gets(s_row,(int)sizeof(s_row),&f)!=NULL && ParseRow(s_row,out);
+    }
     (void)f_close(&f); if (!ok) RESS_LOG("LOGGER", "invalid queue record %s", p); return ok;
 }
 

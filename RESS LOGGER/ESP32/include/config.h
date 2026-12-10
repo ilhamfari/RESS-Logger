@@ -41,6 +41,11 @@
 
 #define DEFAULT_INTERVAL_MIN   1
 
+// OTA update configuration. The manifest URL is configured from the web UI
+// because each deployment may use a different GitHub repository or server.
+#define OTA_PRODUCT_ID               "ress-logger-esp32s3"
+#define DEFAULT_OTA_MANIFEST_URL     ""
+
 // NTP Settings
 #define NTP_SERVER_1           "pool.ntp.org"
 #define NTP_SERVER_2           "time.nist.gov"

@@ -1,0 +1,148 @@
+/**
+  * @file configurable_modbus.h
+  * @brief Runtime-configurable, read-only Modbus acquisition for two devices.
+  *
+  * Configuration is staged by the ESP32 and atomically activated after the
+  * complete table has passed validation.  Values carry explicit validity;
+  * unavailable points are omitted by the MQTT publisher rather than emitted
+  * as null/NA.
+  */
+
+#ifndef CONFIGURABLE_MODBUS_H
+#define CONFIGURABLE_MODBUS_H
+
+#include "modbus_master.h"
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define CM_MAX_DEVICES          2U
+#define CM_MAX_POINTS           48U
+#define CM_MAX_READ_REGS        64U
+#define CM_MAX_READ_PLANS       48U
+#define CM_KEY_LENGTH           13U   /* catalog key: 12 chars + NUL */
+#define CM_DEVICE_KEY_LENGTH    13U
+#define CM_TEXT_LENGTH          33U
+
+typedef enum
+{
+    CM_DATA_U16 = 0,
+    CM_DATA_S16,
+    CM_DATA_U32_BE,
+    CM_DATA_S32_BE,
+    CM_DATA_U32_LE,
+    CM_DATA_S32_LE,
+    CM_DATA_FLOAT_ABCD,
+    CM_DATA_FLOAT_CDAB,
+    CM_DATA_ASCII
+} CM_DataType_t;
+
+typedef enum
+{
+    CM_TRANSFORM_LINEAR = 0,
+    CM_TRANSFORM_GOODWE_STATUS,
+    CM_TRANSFORM_GOODWE_GRID,
+    CM_TRANSFORM_MULTIPLY,
+    CM_TRANSFORM_ADD,
+    CM_TRANSFORM_AVERAGE3,
+    CM_TRANSFORM_LARKIN_UNSIGNED,
+    CM_TRANSFORM_LARKIN_SIGNED
+} CM_Transform_t;
+
+typedef enum
+{
+    CM_VALUE_NONE = 0,
+    CM_VALUE_U32,
+    CM_VALUE_I32,
+    CM_VALUE_FLOAT,
+    CM_VALUE_TEXT
+} CM_ValueType_t;
+
+typedef struct
+{
+    bool enabled;
+    bool publish;
+    char key[CM_KEY_LENGTH];
+    uint8_t function_code;       /* read-only: 0x03 or 0x04 */
+    uint16_t address;            /* zero-based wire address */
+    uint8_t register_count;
+    CM_DataType_t data_type;
+    float scale;
+    float offset;
+    uint8_t decimals;
+    CM_Transform_t transform;
+    uint16_t auxiliary_address;  /* Larkin exponent/sign register */
+    int8_t transform_parameter;  /* byte shift or sign bit */
+    int8_t source_a;             /* derived-point indexes, -1 if unused */
+    int8_t source_b;
+    int8_t source_c;
+} CM_PointConfig_t;
+
+typedef struct
+{
+    bool enabled;
+    char device_key[CM_DEVICE_KEY_LENGTH];
+    uint8_t slave_id;
+    uint32_t baud_rate;
+    ModbusFormat_t format;
+    uint32_t poll_interval_ms;
+    uint32_t offline_retry_ms;
+    uint8_t point_count;
+    CM_PointConfig_t points[CM_MAX_POINTS];
+} CM_DeviceConfig_t;
+
+typedef struct
+{
+    bool valid;
+    CM_ValueType_t type;
+    uint8_t decimals;
+    union
+    {
+        uint32_t u32;
+        int32_t i32;
+        float real;
+        char text[CM_TEXT_LENGTH];
+    } value;
+} CM_PointValue_t;
+
+typedef struct
+{
+    bool configured;
+    bool enabled;
+    bool online;
+    char device_key[CM_DEVICE_KEY_LENGTH];
+    uint8_t point_count;
+    CM_PointConfig_t points[CM_MAX_POINTS];
+    CM_PointValue_t values[CM_MAX_POINTS];
+} CM_DeviceSnapshot_t;
+
+typedef struct
+{
+    uint32_t revision;
+    uint8_t device_count;
+    CM_DeviceSnapshot_t devices[CM_MAX_DEVICES];
+} CM_Snapshot_t;
+
+void CM_Init(void);
+
+/* Staged configuration API used by the ESP32 UART command handler. */
+bool CM_StageBegin(uint32_t revision);
+bool CM_StageDevice(uint32_t revision, uint8_t slot, const CM_DeviceConfig_t *device);
+bool CM_StagePoint(uint32_t revision, uint8_t slot, uint8_t index,
+                   const CM_PointConfig_t *point);
+bool CM_StageCommit(uint32_t revision, char *reason, uint16_t reason_size);
+
+uint32_t CM_GetRevision(void);
+uint8_t CM_GetEnabledDeviceCount(void);
+bool CM_GetSnapshot(CM_Snapshot_t *out);
+bool CM_GetDeviceOnline(uint8_t slot);
+void CM_PrintStatus(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* CONFIGURABLE_MODBUS_H */

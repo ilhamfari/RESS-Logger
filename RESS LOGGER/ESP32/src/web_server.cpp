@@ -4,14 +4,27 @@
 #include "mqtt_client.h"
 #include "stm32_uart.h"
 #include "gateway_wifi.h"
+#include "ota_manager.h"
+#include "modbus_config.h"
 #include <WebServer.h>
 #include <WiFi.h>
 #include <ArduinoJson.h>
 
 static WebServer s_server(80);
 static SystemConfig *s_pcfg = nullptr;
+static ModbusSystemConfig *s_mcfg = nullptr;
 static WebRelayToggleCallback s_relay_cb = nullptr;
 static WebGoodWeToggleCallback s_goodwe_cb = nullptr;
+static char s_ota_csrf[17] = {0};
+static bool s_ota_upload_allowed = false;
+
+/* A full two-device table is about 7 KB.  This edit buffer must not be local:
+ * HTTP handlers execute on Arduino's loopTask stack. */
+static ModbusSystemConfig s_modbus_edit_buffer;
+
+static bool validOtaCsrf() {
+    return s_server.hasArg("csrf") && s_server.arg("csrf") == s_ota_csrf;
+}
 
 static const char CSS_COMMON[] PROGMEM =
     "body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;margin:0;padding:20px;background:#f0f2f5;color:#2d3748;}"
@@ -82,7 +95,7 @@ input:disabled + .slider{opacity:0.5;cursor:not-allowed;}
   <h1>RESS Logger - ESP32 Gateway</h1>
   <span class='live-tag'><span id='live-dot' class='live-dot'></span>Live Stream</span>
 </div>
-<nav><a href='/'>Overview</a><a href='/settings'>Settings</a></nav>
+<nav><a href='/'>Overview</a><a href='/settings'>Settings</a><a href='/modbus'>Modbus Devices</a><a href='/update'>Firmware Update</a></nav>
 
 <h2>System Status</h2>
 <table>
@@ -93,7 +106,7 @@ input:disabled + .slider{opacity:0.5;cursor:not-allowed;}
   <tr><td>Device IP Address</td><td id='val-ip'>-</td></tr>
   <tr><td>MQTT Broker</td><td id='val-mqtt-srv'>-</td></tr>
   <tr><td>MQTT Connection</td><td><span id='val-mqtt' class='badge-off'>CHECKING...</span></td></tr>
-  <tr><td>GoodWe Acquisition</td><td><label class='switch'><input type='checkbox' id='goodwe-switch' onchange='toggleGoodWe(this.checked)'><span class='slider'></span></label> <span id='goodwe-enabled-label' class='badge-off'>OFF</span></td></tr>
+  <tr><td>Device 1 Acquisition</td><td><label class='switch'><input type='checkbox' id='goodwe-switch' onchange='toggleGoodWe(this.checked)'><span class='slider'></span></label> <span id='goodwe-enabled-label' class='badge-off'>OFF</span></td></tr>
      <tr>
     <td>NTP Clock Time</td>
     <td>
@@ -138,11 +151,8 @@ input:disabled + .slider{opacity:0.5;cursor:not-allowed;}
 <h2>Live Devices Snapshot</h2>
 <table>
   <tr><th style='width:25%;'>Device</th><th style='width:15%;'>Status</th><th>Key Metrics</th></tr>
-  <tr>
-    <td>GoodWe Inverter</td>
-    <td id='goodwe-status'><span class='badge-off'>OFFLINE</span></td>
-    <td id='goodwe-metrics'>Waiting for data...</td>
-  </tr>
+  <tr><td id='modbus-name-0'>Device 1</td><td id='modbus-status-0'><span class='badge-off'>OFFLINE</span></td><td id='modbus-metrics-0'>Waiting for data...</td></tr>
+  <tr><td id='modbus-name-1'>Device 2</td><td id='modbus-status-1'><span class='badge-off'>OFFLINE</span></td><td id='modbus-metrics-1'>Waiting for data...</td></tr>
 </table>
 
 <div class='footer'>RESS Industrial Logger Gateway - Build 2026</div>
@@ -182,14 +192,14 @@ function toggleGoodWe(enabled) {
     body: 'enabled=' + (enabled ? 1 : 0)
   })
   .then(function(r) {
-    if (!r.ok) throw new Error('GoodWe toggle failed');
+    if (!r.ok) throw new Error('Device 1 toggle failed');
     sw.disabled = false;
     updateDashboard();
   })
   .catch(function() {
     sw.disabled = false;
     sw.checked = !enabled;
-    alert('Failed to change GoodWe acquisition');
+    alert('Failed to change Device 1 acquisition');
   });
 }
 
@@ -245,22 +255,23 @@ function updateDashboard() {
         }
       }
 
-      var gwStat = document.getElementById('goodwe-status');
-      var gwMet = document.getElementById('goodwe-metrics');
-      if (d.goodwe.online) {
-        gwStat.innerHTML = "<span class='badge-on'>ONLINE</span>";
-        var g = '';
-        if (d.goodwe.has_mppt1_voltage) g += 'MPPT1=' + d.goodwe.mppt1_voltage.toFixed(1) + ' V, ';
-        if (d.goodwe.has_pv_power_total) g += 'PV=' + d.goodwe.pv_power_total.toFixed(0) + ' W, ';
-        if (d.goodwe.has_energy_total) g += 'Energy=' + d.goodwe.energy_total.toFixed(1) + ' kWh, ';
-        if (d.goodwe.has_active_power) g += 'AC=' + d.goodwe.active_power.toFixed(0) + ' W, ';
-        if (d.goodwe.has_inverter_temperature) g += 'Temp=' + d.goodwe.inverter_temperature.toFixed(1) + ' C, ';
-        if (d.goodwe.has_working_status) g += 'Status=' + d.goodwe.working_status;
-        gwMet.textContent = g;
-      } else {
-        gwStat.innerHTML = "<span class='badge-off'>OFFLINE</span>";
-        gwMet.textContent = 'No data received';
-      }
+      (d.modbus || []).forEach(function(m, i) {
+        var name = document.getElementById('modbus-name-' + i);
+        var stat = document.getElementById('modbus-status-' + i);
+        var metrics = document.getElementById('modbus-metrics-' + i);
+        if (!name || !stat || !metrics) return;
+        name.textContent = m.name + ' (' + m.key + ')';
+        if (!m.enabled) {
+          stat.innerHTML = "<span class='badge-off'>DISABLED</span>";
+          metrics.textContent = 'Disabled in Modbus table';
+        } else if (m.online) {
+          stat.innerHTML = "<span class='badge-on'>ONLINE</span>";
+          metrics.textContent = (m.metrics || []).map(function(x) { return x.k + '=' + x.v; }).join(', ') || 'Online; waiting for published values';
+        } else {
+          stat.innerHTML = "<span class='badge-off'>OFFLINE</span>";
+          metrics.textContent = 'No valid data received';
+        }
+      });
 
       var dot = document.getElementById('live-dot');
       if (dot) {
@@ -334,18 +345,27 @@ void WebServerManager::setOnGoodWeToggle(WebGoodWeToggleCallback cb) {
     s_goodwe_cb = cb;
 }
 
-void WebServerManager::init(SystemConfig &cfg) {
+void WebServerManager::init(SystemConfig &cfg, ModbusSystemConfig &modbusCfg) {
     s_pcfg = &cfg;
+    s_mcfg = &modbusCfg;
+    snprintf(s_ota_csrf, sizeof(s_ota_csrf), "%08lx%08lx",
+             static_cast<unsigned long>(esp_random()),
+             static_cast<unsigned long>(esp_random()));
 
     s_server.on("/", HTTP_GET, handleRoot);
     s_server.on("/settings", HTTP_GET, handleSettings);
     s_server.on("/settings", HTTP_POST, handleSaveSettings);
+    s_server.on("/modbus", HTTP_GET, handleModbusPage);
+    s_server.on("/modbus", HTTP_POST, handleSaveModbus);
     s_server.on("/relay", HTTP_POST, handleRelayToggle);
     s_server.on("/goodwe", HTTP_POST, handleGoodWeToggle);
     s_server.on("/restart", HTTP_POST, handleRestart);
     s_server.on("/api/status", HTTP_GET, handleApiStatus);
     s_server.on("/api/wifi-scan", HTTP_GET, handleWifiScan);
     s_server.on("/api/ntp-sync", HTTP_POST, handleNtpSync);
+    s_server.on("/update", HTTP_GET, handleUpdatePage);
+    s_server.on("/api/ota/upload", HTTP_POST, handleOtaUploadComplete, handleOtaUploadData);
+    s_server.on("/api/ota/status", HTTP_GET, handleOtaStatus);
     s_server.onNotFound(handleNotFound);
 
     s_server.begin();
@@ -379,13 +399,15 @@ void WebServerManager::handleSettings() {
     }
 
     String html;
-    html.reserve(4096);
+    // This page is substantially larger than 4 KB. Reserving its real size
+    // avoids repeated heap reallocations and fragmentation on every request.
+    html.reserve(12288);
 
     html += "<!DOCTYPE html><html><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>";
     html += "<title>Configuration - RESS Gateway</title><style>" + String(FPSTR(CSS_COMMON)) + "</style></head><body>";
     html += "<div class='container'>";
     html += "<h1>System Configuration</h1>";
-    html += "<nav><a href='/'>Overview</a><a href='/settings'>Settings</a></nav>";
+    html += "<nav><a href='/'>Overview</a><a href='/settings'>Settings</a><a href='/modbus'>Modbus Devices</a><a href='/update'>Firmware Update</a></nav>";
 
     // Info Card showing IP & RSSI
     html += "<div class='info-card'>";
@@ -438,13 +460,16 @@ void WebServerManager::handleSettings() {
 
     // Intervals & Topics
     html += "<h2>Transmission & Topics</h2>";
-    html += "<div class='form-group'><label>GoodWe Modbus Acquisition</label><label class='switch'><input type='checkbox' name='goodwe_enabled' value='1'";
-    if (s_pcfg->goodwe_enabled) html += " checked";
-    html += "><span class='slider'></span></label><div style='font-size:12px;color:#718096;margin-top:6px;'>When disabled, Modbus polling, CSV rows, and MQTT telemetry stop.</div></div>";
+    html += "<div class='form-group'><label>Modbus Devices</label><div style='font-size:13px;color:#4a5568;'>Device enable switches and register tables are managed on the <a href='/modbus'>Modbus Devices</a> page.</div></div>";
     html += "<div class='form-group'><label>Telemetry Send Interval (Minutes)</label><input type='number' name='send_interval' min='1' max='60' value='" + String(s_pcfg->send_interval_min) + "' required></div>";
     html += "<div class='form-group'><label>Telemetry Topic</label><input type='text' name='topic_telemetry' value='" + String(s_pcfg->topic_telemetry) + "'></div>";
     html += "<div class='form-group'><label>Status / LWT Topic</label><input type='text' name='topic_status' value='" + String(s_pcfg->topic_status) + "'></div>";
     html += "<div class='form-group'><label>Relay Command Topic</label><input type='text' name='topic_cmd' value='" + String(s_pcfg->topic_cmd) + "'></div>";
+
+    // OTA
+    html += "<h2>Firmware Update Settings</h2>";
+    html += "<div class='form-group'><label>HTTPS OTA Manifest URL</label><input type='text' name='ota_manifest_url' value='" + String(s_pcfg->ota_manifest_url) + "' placeholder='https://.../latest.json'>";
+    html += "<div style='font-size:12px;color:#718096;margin-top:6px;'>Used when an MQTT fwupdate command is received. HTTP URLs are rejected.</div></div>";
 
     html += "<div style='margin-top:20px;'><button class='btn btn-primary' type='submit'>Save and Reboot</button></div>";
     html += "</form>";
@@ -577,7 +602,6 @@ void WebServerManager::handleSaveSettings() {
         s_pcfg->send_interval_min = (uint16_t)s_server.arg("send_interval").toInt();
         if (s_pcfg->send_interval_min == 0) s_pcfg->send_interval_min = 1;
     }
-    s_pcfg->goodwe_enabled = s_server.hasArg("goodwe_enabled");
     if (s_server.hasArg("topic_telemetry")) {
         strlcpy(s_pcfg->topic_telemetry, s_server.arg("topic_telemetry").c_str(), sizeof(s_pcfg->topic_telemetry));
     }
@@ -586,6 +610,9 @@ void WebServerManager::handleSaveSettings() {
     }
     if (s_server.hasArg("topic_cmd")) {
         strlcpy(s_pcfg->topic_cmd, s_server.arg("topic_cmd").c_str(), sizeof(s_pcfg->topic_cmd));
+    }
+    if (s_server.hasArg("ota_manifest_url")) {
+        strlcpy(s_pcfg->ota_manifest_url, s_server.arg("ota_manifest_url").c_str(), sizeof(s_pcfg->ota_manifest_url));
     }
 
     NVSConfigManager::saveConfig(*s_pcfg);
@@ -659,6 +686,31 @@ void WebServerManager::handleApiStatus() {
     sys["seq"] = snap.seq;
     sys["goodwe_enabled"] = s_pcfg ? s_pcfg->goodwe_enabled : false;
 
+    JsonArray modbus = doc["modbus"].to<JsonArray>();
+    for (uint8_t slot = 0; slot < MODBUS_DEVICE_SLOTS; ++slot) {
+        JsonObject item = modbus.add<JsonObject>();
+        const GenericDeviceTelemetry &tele = snap.modbus[slot];
+        const ModbusDeviceConfig *cfg = s_mcfg ? &s_mcfg->devices[slot] : nullptr;
+        item["name"] = cfg ? cfg->display_name : (slot == 0 ? "Device 1" : "Device 2");
+        item["key"] = cfg ? cfg->device_key : tele.device_key;
+        item["enabled"] = cfg ? cfg->enabled : tele.enabled;
+        item["online"] = tele.online;
+        JsonArray metrics = item["metrics"].to<JsonArray>();
+        for (uint8_t i = 0; i < tele.point_count && metrics.size() < 8U; ++i) {
+            const GenericPointTelemetry &point = tele.points[i];
+            if (!point.valid) continue;
+            JsonObject metric = metrics.add<JsonObject>();
+            metric["k"] = point.key;
+            switch (point.type) {
+            case GenericValueType::U32: metric["v"] = point.value.u32; break;
+            case GenericValueType::I32: metric["v"] = point.value.i32; break;
+            case GenericValueType::FLOAT: metric["v"] = point.value.real; break;
+            case GenericValueType::TEXT: metric["v"] = point.value.text; break;
+            default: metrics.remove(metrics.size() - 1U); break;
+            }
+        }
+    }
+
     // Relays
     JsonObject rel = doc["relays"].to<JsonObject>();
     rel["r1"] = relays.r1;
@@ -684,7 +736,7 @@ void WebServerManager::handleApiStatus() {
     gw["inverter_temperature"] = snap.goodwe.inverter_temperature;
 
     String jsonStr;
-    jsonStr.reserve(1024);
+    jsonStr.reserve(4096);
     serializeJson(doc, jsonStr);
     s_server.send(200, "application/json", jsonStr);
 }
@@ -781,4 +833,201 @@ void WebServerManager::handleNtpSync() {
 
 void WebServerManager::handleNotFound() {
     s_server.send(404, "text/plain", "Page Not Found");
+}
+
+static String htmlSafe(const char *value) {
+    String s = value ? String(value) : String();
+    s.replace("&", "&amp;"); s.replace("<", "&lt;"); s.replace(">", "&gt;");
+    s.replace("\"", "&quot;"); s.replace("'", "&#39;");
+    return s;
+}
+
+static void appendOption(String &html, int value, int selected, const char *label) {
+    html += "<option value='" + String(value) + "'";
+    if (value == selected) html += " selected";
+    html += ">" + String(label) + "</option>";
+}
+
+void WebServerManager::handleModbusPage() {
+    if (!s_mcfg) { s_server.send(500, "text/plain", "Modbus configuration unavailable"); return; }
+    String html;
+    html.reserve(70000);
+    html += "<!DOCTYPE html><html><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>";
+    html += "<title>Modbus Devices - RESS Gateway</title><style>" + String(FPSTR(CSS_COMMON));
+    html += ".wide{max-width:1500px}.scroll{overflow-x:auto;border:1px solid #e2e8f0;border-radius:6px}.mbtable{min-width:1500px;font-size:12px}.mbtable th,.mbtable td{padding:5px}.mbtable input,.mbtable select{min-width:64px;padding:5px}.mbtable .key{width:105px}.mbtable .label{width:155px}.device-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px}.device-card{border:1px solid #cbd5e0;border-radius:8px;padding:14px;margin:18px 0;background:#fff}.note{font-size:12px;color:#4a5568}.row-actions{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}</style></head><body>";
+    html += "<div class='container wide'><h1>Modbus Device Configuration</h1>";
+    html += "<nav><a href='/'>Overview</a><a href='/settings'>Settings</a><a href='/modbus'>Modbus Devices</a><a href='/update'>Firmware Update</a></nav>";
+    html += "<div class='info-card'><div><b>Active revision:</b> " + String(s_mcfg->revision) + "</div><div><b>Capacity:</b> one or two devices, maximum 48 points each</div><div><b>Protocol:</b> read-only Modbus RTU FC03/FC04</div></div>";
+    html += "<form method='POST' action='/modbus'>";
+
+    for (uint8_t slot=0; slot<MODBUS_DEVICE_SLOTS; ++slot) {
+        const ModbusDeviceConfig &d=s_mcfg->devices[slot];
+        String prefix="d"+String(slot)+"_";
+        html += "<section class='device-card'><h2>Device " + String(slot+1) + " - " + htmlSafe(d.display_name) + "</h2>";
+        html += "<div class='device-grid'>";
+        html += "<label><input type='checkbox' name='"+prefix+"enabled' value='1'"+(d.enabled?" checked":"")+"> Enabled</label>";
+        html += "<label>Template<select name='"+prefix+"template'>";
+        const char *templates[]={"goodwe","larkin","sungrow","custom"};
+        const char *templateLabels[]={"GoodWe GW10KT-DT","Larkin power meter","Sungrow inverter","Custom device"};
+        for(int t=0;t<4;t++){html+="<option value='"+String(templates[t])+"'"+(String(d.template_name)==templates[t]?" selected":"")+">"+String(templateLabels[t])+"</option>";}
+        html += "</select><button class='btn btn-primary btn-sm' name='load_slot' value='"+String(slot)+"' type='submit'>Load template</button></label>";
+        html += "<label>Display name<input name='"+prefix+"name' maxlength='24' value='"+htmlSafe(d.display_name)+"'></label>";
+        html += "<label>Payload device key<input name='"+prefix+"key' maxlength='12' value='"+htmlSafe(d.device_key)+"'></label>";
+        html += "<label>Slave ID<input type='number' min='1' max='247' name='"+prefix+"slave' value='"+String(d.slave_id)+"'></label>";
+        html += "<label>Baud<select name='"+prefix+"baud'>";
+        const uint32_t bauds[]={1200,2400,4800,9600,19200,38400,57600,115200};
+        for(uint32_t baud:bauds) html+="<option"+String(baud==d.baud_rate?" selected":"")+">"+String(baud)+"</option>";
+        html += "</select></label><label>Serial format<select name='"+prefix+"format'>";
+        appendOption(html,0,d.serial_format,"8N1");appendOption(html,1,d.serial_format,"8N2");appendOption(html,2,d.serial_format,"8E1");
+        html += "</select></label>";
+        html += "<label>Poll interval (ms)<input type='number' min='100' name='"+prefix+"poll' value='"+String(d.poll_interval_ms)+"'></label>";
+        html += "<label>Offline retry (ms)<input type='number' min='100' name='"+prefix+"retry' value='"+String(d.offline_retry_ms)+"'></label></div>";
+        html += "<p class='note'>"+String(d.point_count)+" configured points. Adjacent addresses are automatically combined into efficient reads.</p>";
+        html += "<div class='scroll'><table class='mbtable'><thead><tr><th>#</th><th>On</th><th>Publish</th><th>Key</th><th>Label</th><th>FC</th><th>Address (0-based)</th><th>Regs</th><th>Type</th><th>Scale</th><th>Offset</th><th>Dec</th><th>Unit</th><th>Transform</th><th>Aux</th><th>Param</th><th>Src A</th><th>Src B</th><th>Src C</th></tr></thead><tbody>";
+        for(uint8_t i=0;i<d.point_count;i++) {
+            const ModbusPointConfig &p=d.points[i]; String pp=prefix+"p"+String(i)+"_";
+            html += "<tr><td>"+String(i)+"</td><td><input type='checkbox' name='"+pp+"en'"+(p.enabled?" checked":"")+"></td><td><input type='checkbox' name='"+pp+"pub'"+(p.publish?" checked":"")+"></td>";
+            html += "<td><input class='key' maxlength='12' name='"+pp+"key' value='"+htmlSafe(p.key)+"'></td><td><input class='label' maxlength='24' name='"+pp+"label' value='"+htmlSafe(p.label)+"'></td>";
+            html += "<td><select name='"+pp+"fc'>";appendOption(html,3,p.function_code,"03");appendOption(html,4,p.function_code,"04");if(p.function_code==0)appendOption(html,0,0,"Derived");html+="</select></td>";
+            html += "<td><input type='number' min='0' max='65535' name='"+pp+"addr' value='"+String(p.address)+"'></td><td><input type='number' min='0' max='64' name='"+pp+"regs' value='"+String(p.register_count)+"'></td>";
+            html += "<td><select name='"+pp+"type'>";for(int x=0;x<9;x++)appendOption(html,x,(int)p.data_type,ModbusConfigManager::dataTypeName((ModbusDataType)x));html+="</select></td>";
+            html += "<td><input name='"+pp+"scale' value='"+String(p.scale,6)+"'></td><td><input name='"+pp+"offset' value='"+String(p.offset,6)+"'></td><td><input type='number' min='0' max='6' name='"+pp+"dec' value='"+String(p.decimals)+"'></td>";
+            html += "<td><input maxlength='8' name='"+pp+"unit' value='"+htmlSafe(p.unit)+"'></td><td><select name='"+pp+"transform'>";for(int x=0;x<8;x++)appendOption(html,x,(int)p.transform,ModbusConfigManager::transformName((ModbusTransform)x));html+="</select></td>";
+            html += "<td><input type='number' min='0' max='65535' name='"+pp+"aux' value='"+String(p.auxiliary_address)+"'></td><td><input type='number' min='-1' max='15' name='"+pp+"param' value='"+String(p.transform_parameter)+"'></td>";
+            html += "<td><input type='number' min='-1' max='47' name='"+pp+"a' value='"+String(p.source_a)+"'></td><td><input type='number' min='-1' max='47' name='"+pp+"b' value='"+String(p.source_b)+"'></td><td><input type='number' min='-1' max='47' name='"+pp+"c' value='"+String(p.source_c)+"'></td></tr>";
+        }
+        html += "</tbody></table></div><div class='row-actions'><button class='btn' name='add_slot' value='"+String(slot)+"' type='submit'>Add point row</button></div></section>";
+    }
+    html += "<p class='note'>Addresses are zero-based Modbus PDU/wire addresses (documentation register 40001 means address 0). Source A/B/C values refer to the row #. A zero value is valid. Failed, disabled, stale, or undecodable points are omitted from MQTT. Saving rejects zero enabled devices and any write function.</p>";
+    html += "<button class='btn btn-primary' type='submit' name='save' value='1'>Validate, save and apply to STM32</button></form>";
+    html += "<div class='footer'>RESS Industrial Logger Gateway - Modbus configuration</div></div></body></html>";
+    s_server.send(200,"text/html",html);
+}
+
+void WebServerManager::handleSaveModbus() {
+    if (!s_mcfg) { s_server.send(500,"text/plain","Modbus configuration unavailable"); return; }
+    s_modbus_edit_buffer=*s_mcfg;
+    ModbusSystemConfig &candidate=s_modbus_edit_buffer;
+
+    if (s_server.hasArg("load_slot")) {
+        uint8_t slot=(uint8_t)s_server.arg("load_slot").toInt();
+        if(slot>=MODBUS_DEVICE_SLOTS||!ModbusConfigManager::applyTemplate(candidate.devices[slot],s_server.arg("d"+String(slot)+"_template"))){s_server.send(400,"text/plain","Invalid template");return;}
+    } else if (s_server.hasArg("add_slot")) {
+        uint8_t slot=(uint8_t)s_server.arg("add_slot").toInt();
+        if(slot>=MODBUS_DEVICE_SLOTS||candidate.devices[slot].point_count>=MODBUS_MAX_POINTS){s_server.send(400,"text/plain","Point table full");return;}
+        auto &d=candidate.devices[slot]; auto &p=d.points[d.point_count]; memset(&p,0,sizeof(p));
+        p.enabled=p.publish=true; snprintf(p.key,sizeof(p.key),"point_%u",(unsigned)d.point_count); strlcpy(p.label,"New point",sizeof(p.label));
+        p.function_code=3;p.register_count=1;p.data_type=ModbusDataType::U16;p.scale=1.0f;p.source_a=p.source_b=p.source_c=-1;d.point_count++;
+    } else {
+        for(uint8_t slot=0;slot<MODBUS_DEVICE_SLOTS;slot++) {
+            auto &d=candidate.devices[slot]; String pre="d"+String(slot)+"_";
+            d.enabled=s_server.hasArg(pre+"enabled");
+            strlcpy(d.template_name,s_server.arg(pre+"template").c_str(),sizeof(d.template_name));
+            strlcpy(d.display_name,s_server.arg(pre+"name").c_str(),sizeof(d.display_name));
+            strlcpy(d.device_key,s_server.arg(pre+"key").c_str(),sizeof(d.device_key));
+            d.slave_id=(uint8_t)s_server.arg(pre+"slave").toInt();d.baud_rate=(uint32_t)s_server.arg(pre+"baud").toInt();
+            d.serial_format=(uint8_t)s_server.arg(pre+"format").toInt();d.poll_interval_ms=(uint32_t)s_server.arg(pre+"poll").toInt();d.offline_retry_ms=(uint32_t)s_server.arg(pre+"retry").toInt();
+            for(uint8_t i=0;i<d.point_count;i++) {
+                auto &p=d.points[i];String pp=pre+"p"+String(i)+"_";p.enabled=s_server.hasArg(pp+"en");p.publish=s_server.hasArg(pp+"pub");
+                strlcpy(p.key,s_server.arg(pp+"key").c_str(),sizeof(p.key));strlcpy(p.label,s_server.arg(pp+"label").c_str(),sizeof(p.label));strlcpy(p.unit,s_server.arg(pp+"unit").c_str(),sizeof(p.unit));
+                p.function_code=(uint8_t)s_server.arg(pp+"fc").toInt();p.address=(uint16_t)s_server.arg(pp+"addr").toInt();p.register_count=(uint8_t)s_server.arg(pp+"regs").toInt();p.data_type=(ModbusDataType)s_server.arg(pp+"type").toInt();
+                p.scale=s_server.arg(pp+"scale").toFloat();p.offset=s_server.arg(pp+"offset").toFloat();p.decimals=(uint8_t)s_server.arg(pp+"dec").toInt();p.transform=(ModbusTransform)s_server.arg(pp+"transform").toInt();
+                p.auxiliary_address=(uint16_t)s_server.arg(pp+"aux").toInt();p.transform_parameter=(int8_t)s_server.arg(pp+"param").toInt();p.source_a=(int8_t)s_server.arg(pp+"a").toInt();p.source_b=(int8_t)s_server.arg(pp+"b").toInt();p.source_c=(int8_t)s_server.arg(pp+"c").toInt();
+            }
+        }
+    }
+
+    String reason;
+    if(!ModbusConfigManager::validate(candidate,reason)){s_server.send(400,"text/plain","Configuration rejected: "+reason);return;}
+    if(!ModbusConfigManager::save(candidate)){s_server.send(500,"text/plain","Could not store configuration");return;}
+    *s_mcfg=candidate;
+    if(s_pcfg){s_pcfg->goodwe_enabled=s_mcfg->devices[0].enabled;NVSConfigManager::saveConfig(*s_pcfg);}
+    bool sent=STM32UARTBridge::sendModbusConfig(*s_mcfg);
+    Serial.printf("[WEB] Modbus revision %lu saved; STM32 transfer %s\r\n",(unsigned long)s_mcfg->revision,sent?"started":"failed");
+    if(!sent){s_server.send(503,"text/plain","Configuration saved on ESP32, but STM32 did not acknowledge it. Retry Save and Apply or reboot the gateway.");return;}
+    s_server.sendHeader("Location","/modbus",true);s_server.send(303,"text/plain","Saved and applied");
+}
+
+void WebServerManager::handleUpdatePage() {
+    String html;
+    html.reserve(6500);
+    html += "<!DOCTYPE html><html><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>";
+    html += "<title>Firmware Update - RESS Gateway</title><style>" + String(FPSTR(CSS_COMMON)) + "</style></head><body>";
+    html += "<div class='container'><h1>Firmware Update</h1>";
+    html += "<nav><a href='/'>Overview</a><a href='/settings'>Settings</a><a href='/modbus'>Modbus Devices</a><a href='/update'>Firmware Update</a></nav>";
+    html += "<div class='info-card'><div><b>Board:</b> " + String(s_pcfg->board_id) + "</div>";
+    html += "<div><b>Installed:</b> " FIRMWARE_VERSION "</div></div>";
+
+    html += "<h2>Upload firmware.bin</h2>";
+    html += "<p>Select a PlatformIO application image. The upload is streamed directly to the inactive OTA partition.</p>";
+    html += "<input id='firmware' type='file' accept='.bin,application/octet-stream'>";
+    html += "<div style='margin-top:14px;'><button id='upload-btn' class='btn btn-primary' type='button' onclick='startUpload()'>Upload and Install</button></div>";
+    html += "<div style='margin-top:14px;background:#edf2f7;border-radius:5px;overflow:hidden;height:18px;'><div id='bar' style='background:#3182ce;height:100%;width:0%;transition:width .2s;'></div></div>";
+    html += "<div id='ota-message' style='margin-top:10px;font-weight:600;'>Idle</div>";
+
+    html += "<h2 style='margin-top:30px;'>Remote OTA through MQTT</h2>";
+    html += "<p><b>Manifest:</b> " + String(s_pcfg->ota_manifest_url[0] ? s_pcfg->ota_manifest_url : "Not configured") + "</p>";
+    html += "<p>Publish a non-retained message to <code>" + String(s_pcfg->topic_cmd) + "</code>:</p>";
+    html += "<pre style='white-space:pre-wrap;background:#1a202c;color:#f7fafc;padding:12px;border-radius:6px;'>{\"cmd\":\"fwupdate\",\"requestId\":\"ota-001\",\"target\":\"" + String(s_pcfg->board_id) + "\"}</pre>";
+
+    html += "<script>const csrf='" + String(s_ota_csrf) + "';\n";
+    html += "function startUpload(){const f=document.getElementById('firmware').files[0],m=document.getElementById('ota-message'),b=document.getElementById('upload-btn');if(!f){m.textContent='Select firmware.bin first.';return;}if(!f.name.toLowerCase().endsWith('.bin')){m.textContent='The selected file must end with .bin.';return;}if(!confirm('Install '+f.name+' and reboot the gateway?'))return;const d=new FormData();d.append('firmware',f);const x=new XMLHttpRequest();x.open('POST','/api/ota/upload?csrf='+encodeURIComponent(csrf));b.disabled=true;m.textContent='Uploading...';x.upload.onprogress=e=>{if(e.lengthComputable)document.getElementById('bar').style.width=Math.round(e.loaded*100/e.total)+'%';};x.onload=()=>{let r={};try{r=JSON.parse(x.responseText);}catch(e){}m.textContent=r.message||r.error||('HTTP '+x.status);if(x.status!==200)b.disabled=false;};x.onerror=()=>{m.textContent='Upload connection failed.';b.disabled=false;};x.send(d);}\n";
+    html += "setInterval(()=>fetch('/api/ota/status').then(r=>r.json()).then(s=>{if(s.state!=='idle'&&s.state!=='uploading')document.getElementById('ota-message').textContent=s.error||('OTA: '+s.state);}).catch(()=>{}),2000);</script>";
+    html += "<div class='footer'>RESS Industrial Logger Gateway - OTA</div></div></body></html>";
+    s_server.send(200, "text/html", html);
+}
+
+void WebServerManager::handleOtaUploadData() {
+    HTTPUpload &upload = s_server.upload();
+
+    if (upload.status == UPLOAD_FILE_START) {
+        s_ota_upload_allowed = s_pcfg && validOtaCsrf();
+        if (!s_ota_upload_allowed) return;
+        Serial.printf("[WEB] OTA upload started: %s\r\n", upload.filename.c_str());
+        OTAManager::beginLocalUpload(upload.filename);
+    } else if (!s_ota_upload_allowed) {
+        return;
+    } else if (upload.status == UPLOAD_FILE_WRITE) {
+        OTAManager::writeLocalUpload(upload.buf, upload.currentSize);
+    } else if (upload.status == UPLOAD_FILE_END) {
+        if (OTAManager::state() == OTAState::UPLOADING) {
+            OTAManager::finishLocalUpload();
+        }
+        Serial.printf("[WEB] OTA upload finished: %u bytes\r\n",
+                      static_cast<unsigned>(upload.totalSize));
+    } else if (upload.status == UPLOAD_FILE_ABORTED) {
+        OTAManager::abortLocalUpload("browser upload aborted");
+    }
+}
+
+void WebServerManager::handleOtaUploadComplete() {
+    if (!validOtaCsrf()) {
+        s_server.send(403, "application/json", "{\"status\":\"error\",\"error\":\"invalid CSRF token\"}");
+        return;
+    }
+
+    bool success = OTAManager::state() == OTAState::REBOOT_PENDING;
+    JsonDocument doc;
+    doc["status"] = success ? "ok" : "error";
+    if (success) {
+        doc["message"] = "Firmware accepted. Gateway will reboot into the new image.";
+    } else {
+        doc["error"] = OTAManager::lastError();
+    }
+    String response;
+    serializeJson(doc, response);
+    s_server.send(success ? 200 : 400, "application/json", response);
+    s_ota_upload_allowed = false;
+}
+
+void WebServerManager::handleOtaStatus() {
+    JsonDocument doc;
+    doc["state"] = OTAManager::stateText();
+    doc["progress"] = static_cast<uint32_t>(OTAManager::progress());
+    doc["total"] = static_cast<uint32_t>(OTAManager::total());
+    doc["error"] = OTAManager::lastError();
+    doc["version"] = FIRMWARE_VERSION;
+    String response;
+    serializeJson(doc, response);
+    s_server.send(200, "application/json", response);
 }

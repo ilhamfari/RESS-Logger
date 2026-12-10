@@ -1,11 +1,12 @@
 #include "esp_bridge.h"
 #include "iwdg.h"
 #include "ress_util.h"
+#include "configurable_modbus.h"
 #include <stdlib.h>
 #include <string.h>
 
 #define RX_RING_SIZE   512U   /* power of 2 */
-#define LINE_MAX_LEN   160U
+#define LINE_MAX_LEN   256U
 #define TX_BUF_SIZE    320U
 
 static UART_HandleTypeDef  *s_huart;
@@ -147,10 +148,10 @@ static void HandleFrame(char *line)
 
     RESS_LOG("ESP", "RX %s", line);
 
-    char *tok[16];
+    char *tok[24];
     size_t nt = 0;
     char *p = line;
-    while (nt < 16U)
+    while (nt < 24U)
     {
         tok[nt++] = p;
         char *comma = strchr(p, ',');
@@ -162,7 +163,62 @@ static void HandleFrame(char *line)
         p = comma + 1;
     }
 
-    if (strcmp(tok[0], "REQ") == 0 && nt >= 2U && strcmp(tok[1], "TELE") == 0)
+    if (strcmp(tok[0], "CMD") == 0 && nt >= 3U && strcmp(tok[1], "CFGBEGIN") == 0)
+    {
+        uint32_t rev = (uint32_t)strtoul(tok[2], NULL, 10);
+        SendFrame(CM_StageBegin(rev) ? "ACK,CFGBEGIN" : "ERR,CFGBEGIN");
+    }
+    else if (strcmp(tok[0], "CMD") == 0 && nt >= 12U && strcmp(tok[1], "CFGDEV") == 0)
+    {
+        uint32_t rev = (uint32_t)strtoul(tok[2], NULL, 10);
+        uint8_t slot = (uint8_t)strtoul(tok[3], NULL, 10);
+        CM_DeviceConfig_t d;
+        memset(&d, 0, sizeof(d));
+        d.enabled = atoi(tok[4]) != 0;
+        snprintf(d.device_key, sizeof(d.device_key), "%s", tok[5]);
+        d.slave_id = (uint8_t)strtoul(tok[6], NULL, 10);
+        d.baud_rate = (uint32_t)strtoul(tok[7], NULL, 10);
+        d.format = (ModbusFormat_t)strtoul(tok[8], NULL, 10);
+        d.poll_interval_ms = (uint32_t)strtoul(tok[9], NULL, 10);
+        d.offline_retry_ms = (uint32_t)strtoul(tok[10], NULL, 10);
+        d.point_count = (uint8_t)strtoul(tok[11], NULL, 10);
+        SendFrame(CM_StageDevice(rev, slot, &d) ? "ACK,CFGDEV" : "ERR,CFGDEV");
+    }
+    else if (strcmp(tok[0], "CMD") == 0 && nt >= 21U && strcmp(tok[1], "CFGPT") == 0)
+    {
+        uint32_t rev = (uint32_t)strtoul(tok[2], NULL, 10);
+        uint8_t slot = (uint8_t)strtoul(tok[3], NULL, 10);
+        uint8_t index = (uint8_t)strtoul(tok[4], NULL, 10);
+        CM_PointConfig_t pnt;
+        memset(&pnt, 0, sizeof(pnt));
+        pnt.enabled = atoi(tok[5]) != 0;
+        pnt.publish = atoi(tok[6]) != 0;
+        snprintf(pnt.key, sizeof(pnt.key), "%s", tok[7]);
+        pnt.function_code = (uint8_t)strtoul(tok[8], NULL, 10);
+        pnt.address = (uint16_t)strtoul(tok[9], NULL, 10);
+        pnt.register_count = (uint8_t)strtoul(tok[10], NULL, 10);
+        pnt.data_type = (CM_DataType_t)strtoul(tok[11], NULL, 10);
+        pnt.scale = strtof(tok[12], NULL);
+        pnt.offset = strtof(tok[13], NULL);
+        pnt.decimals = (uint8_t)strtoul(tok[14], NULL, 10);
+        pnt.transform = (CM_Transform_t)strtoul(tok[15], NULL, 10);
+        pnt.auxiliary_address = (uint16_t)strtoul(tok[16], NULL, 10);
+        pnt.transform_parameter = (int8_t)strtol(tok[17], NULL, 10);
+        pnt.source_a = (int8_t)strtol(tok[18], NULL, 10);
+        pnt.source_b = (int8_t)strtol(tok[19], NULL, 10);
+        pnt.source_c = (int8_t)strtol(tok[20], NULL, 10);
+        SendFrame(CM_StagePoint(rev, slot, index, &pnt) ? "ACK,CFGPT" : "ERR,CFGPT");
+    }
+    else if (strcmp(tok[0], "CMD") == 0 && nt >= 3U && strcmp(tok[1], "CFGEND") == 0)
+    {
+        uint32_t rev = (uint32_t)strtoul(tok[2], NULL, 10);
+        char reason[64], response[96];
+        bool ok = CM_StageCommit(rev, reason, sizeof(reason));
+        snprintf(response, sizeof(response), "%s,CFG,%lu,%s", ok ? "ACK" : "ERR",
+                 (unsigned long)rev, reason);
+        SendFrame(response);
+    }
+    else if (strcmp(tok[0], "REQ") == 0 && nt >= 2U && strcmp(tok[1], "TELE") == 0)
     {
         if (s_h.on_req_tele != NULL)
         {
@@ -320,6 +376,85 @@ static bool SendGroup(const char *name, uint32_t seq, char *field[], size_t firs
     return SendFrame(payload);
 }
 
+static void HexEncode(const char *src, char *dst, size_t dst_size)
+{
+    static const char h[] = "0123456789ABCDEF";
+    size_t pos = 0U;
+    while (src != NULL && *src != '\0' && pos + 2U < dst_size)
+    {
+        uint8_t c = (uint8_t)*src++;
+        dst[pos++] = h[c >> 4];
+        dst[pos++] = h[c & 0x0FU];
+    }
+    dst[pos] = '\0';
+}
+
+static bool SendGenericSnapshot(const RessSnapshot_t *s)
+{
+    char payload[TX_BUF_SIZE];
+    bool ok = true;
+
+    snprintf(payload, sizeof(payload), "DATA,BEGIN,%lu,%lu,%u,%lu", (unsigned long)s->seq,
+             (unsigned long)s->epoch, s->replayed ? 1U : 0U,
+             (unsigned long)s->modbus.revision);
+    ok &= SendFrame(payload);
+
+    for (uint8_t slot = 0U; slot < CM_MAX_DEVICES; slot++)
+    {
+        const CM_DeviceSnapshot_t *d = &s->modbus.devices[slot];
+        if (!d->enabled) continue;
+        snprintf(payload, sizeof(payload), "DATA,DEV,%lu,%u,%s,%u", (unsigned long)s->seq,
+                 (unsigned)slot, d->device_key, d->online ? 1U : 0U);
+        ok &= SendFrame(payload);
+
+        for (uint8_t i = 0U; i < d->point_count; i++)
+        {
+            const CM_PointConfig_t *cfg = &d->points[i];
+            const CM_PointValue_t *v = &d->values[i];
+            if (!cfg->enabled || !cfg->publish || !v->valid) continue;
+
+            char value[CM_TEXT_LENGTH * 2U + 1U];
+            char type = '?';
+            switch (v->type)
+            {
+            case CM_VALUE_U32:
+                type = 'U'; snprintf(value, sizeof(value), "%lu", (unsigned long)v->value.u32); break;
+            case CM_VALUE_I32:
+                type = 'I'; snprintf(value, sizeof(value), "%ld", (long)v->value.i32); break;
+            case CM_VALUE_FLOAT:
+                type = 'F'; RESS_FmtFixed(value, sizeof(value), v->value.real, v->decimals); break;
+            case CM_VALUE_TEXT:
+                type = 'S'; HexEncode(v->value.text, value, sizeof(value)); break;
+            default: continue;
+            }
+            snprintf(payload, sizeof(payload), "DATA,VAL,%lu,%u,%s,%c,%s", (unsigned long)s->seq,
+                     (unsigned)slot, cfg->key, type, value);
+            ok &= SendFrame(payload);
+        }
+    }
+
+    if (s->gateway_health_valid)
+    {
+        snprintf(payload, sizeof(payload), "DATA,GWHEALTH,%lu,%d,%lu,%s", (unsigned long)s->seq,
+                 (int)s->gateway_rssi, (unsigned long)s->gateway_uptime,
+                 s->gateway_fw_version[0] != '\0' ? s->gateway_fw_version : "NA");
+    }
+    else
+    {
+        snprintf(payload, sizeof(payload), "DATA,GWHEALTH,%lu,NA,NA,NA", (unsigned long)s->seq);
+    }
+    ok &= SendFrame(payload);
+
+    snprintf(payload, sizeof(payload), "DATA,RELAY,%lu,%u,%u,%u,%u", (unsigned long)s->seq,
+             (unsigned)(s->relays & 1U), (unsigned)((s->relays >> 1) & 1U),
+             (unsigned)((s->relays >> 2) & 1U), (unsigned)((s->relays >> 3) & 1U));
+    ok &= SendFrame(payload);
+
+    snprintf(payload, sizeof(payload), "DATA,END,%lu", (unsigned long)s->seq);
+    ok &= SendFrame(payload);
+    return ok;
+}
+
 bool ESP_Bridge_SendSnapshot(const RessSnapshot_t *s)
 {
     char fields[GOODWE_FIELD_COUNT * 25U];
@@ -330,6 +465,11 @@ bool ESP_Bridge_SendSnapshot(const RessSnapshot_t *s)
     if (s_huart == NULL)
     {
         return false;
+    }
+
+    if (s->modbus.revision != 0U || s->modbus.device_count != 0U)
+    {
+        return SendGenericSnapshot(s);
     }
 
     if (GoodWe_FormatFields(fields, sizeof(fields), &s->goodwe) < 0) return false;

@@ -32,6 +32,7 @@ bool RESS_App_SetTime(uint16_t year, uint8_t month, uint8_t date,
 typedef enum
 {
     TIME_SRC_NONE = 0,   /* clock never set */
+    TIME_SRC_RTC,        /* DS3231 was valid at boot */
     TIME_SRC_NTP,        /* $CMD,TIME from the ESP32 */
     TIME_SRC_MANUAL      /* console SETTIME */
 } RessTimeSource_t;

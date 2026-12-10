@@ -16,6 +16,7 @@ public:
 
     static bool isConnecting();
     static bool isAccessPointStarted();
+    static void setSuspended(bool suspended);
 
 private:
     GatewayWiFi() = delete;

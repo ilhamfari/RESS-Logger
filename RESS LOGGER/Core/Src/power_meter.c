@@ -1,4 +1,5 @@
 #include "power_meter.h"
+#include "ress_config.h"
 #include "ress_util.h"
 #include <string.h>
 #include <stdlib.h>
@@ -174,6 +175,7 @@ void PowerMeter_Init(uint8_t slave_id, uint32_t poll_interval_ms)
 
     s_dev.name = "PowerMeter";
     s_dev.slave_id = slave_id;
+    s_dev.baud_rate = RESS_MODBUS_BAUD;
     s_dev.dev_type = DEVICE_TYPE_POWER_METER;
     s_dev.format = MB_FMT_8E1;
     s_dev.poll_interval_ms = poll_interval_ms;

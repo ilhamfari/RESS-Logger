@@ -16,6 +16,7 @@ static uint8_t             s_poll_cursor;
 
 static uint8_t s_rx[5U + 2U * MB_MAX_REGS];
 static ModbusFormat_t s_format = MB_FMT_8E1;
+static uint32_t s_baud_rate = RESS_MODBUS_BAUD;
 
 static const char *FormatStr(ModbusFormat_t fmt)
 {
@@ -98,14 +99,17 @@ uint16_t Modbus_U16(const uint8_t *data, uint16_t reg_index)
     return (uint16_t)(((uint16_t)data[2U * reg_index] << 8) | data[2U * reg_index + 1U]);
 }
 
-void Modbus_SetFormat(ModbusFormat_t fmt)
+void Modbus_SetLineSettings(uint32_t baud_rate, ModbusFormat_t fmt)
 {
-    if (s_huart == NULL || fmt == s_format)
+    if (s_huart == NULL)
     {
         return;
     }
 
-    s_huart->Init.BaudRate = RESS_MODBUS_BAUD;
+    if (baud_rate < 1200U || baud_rate > 115200U) baud_rate = RESS_MODBUS_BAUD;
+    if (fmt == s_format && baud_rate == s_baud_rate) return;
+
+    s_huart->Init.BaudRate = baud_rate;
     if (fmt == MB_FMT_8E1)
     {
         s_huart->Init.WordLength = UART_WORDLENGTH_9B; /* parity bit counts in the word */
@@ -125,7 +129,13 @@ void Modbus_SetFormat(ModbusFormat_t fmt)
         return;
     }
     s_format = fmt;
-    RESS_LOG("MODBUS", "bus format -> %s", FormatStr(fmt));
+    s_baud_rate = baud_rate;
+    RESS_LOG("MODBUS", "bus -> %lu %s", (unsigned long)baud_rate, FormatStr(fmt));
+}
+
+void Modbus_SetFormat(ModbusFormat_t fmt)
+{
+    Modbus_SetLineSettings(s_baud_rate, fmt);
 }
 
 void Modbus_Init(UART_HandleTypeDef *huart)
@@ -141,6 +151,7 @@ void Modbus_Init(UART_HandleTypeDef *huart)
     }
     s_device_count = 0;
     s_poll_cursor = 0;
+    s_baud_rate = huart->Init.BaudRate;
     RESS_LOG("MODBUS", "init: USART1 baud=%lu, %s, timeout=%u ms",
              (unsigned long)huart->Init.BaudRate, FormatStr(s_format),
              (unsigned)MB_RESPONSE_TIMEOUT_MS);
@@ -161,8 +172,9 @@ bool Modbus_RegisterDevice(ModbusDevice_t *dev)
     dev->err_count = 0;
     s_devices[s_device_count++] = dev;
 
-    RESS_LOG("MODBUS", "registered '%s' slave=0x%02X %s every %lu ms", dev->name,
-             dev->slave_id, FormatStr(dev->format),
+    if (dev->baud_rate == 0U) dev->baud_rate = RESS_MODBUS_BAUD;
+    RESS_LOG("MODBUS", "registered '%s' slave=0x%02X %lu %s every %lu ms", dev->name,
+             dev->slave_id, (unsigned long)dev->baud_rate, FormatStr(dev->format),
              (unsigned long)dev->poll_interval_ms);
     return true;
 }
@@ -188,7 +200,11 @@ ModbusStatus_t Modbus_ReadRegisters(uint8_t slave, uint8_t fc, uint16_t start,
     tx[6] = (uint8_t)(crc & 0xFFU);   /* CRC low byte first */
     tx[7] = (uint8_t)(crc >> 8);
 
-    HAL_Delay(MB_INTERFRAME_MS);
+    /* Standard Modbus RTU silence is at least 3.5 character times. */
+    uint32_t bits_per_char = (s_format == MB_FMT_8N2 || s_format == MB_FMT_8E1) ? 11U : 10U;
+    uint32_t interframe_ms = (3500UL * bits_per_char + s_baud_rate - 1U) / s_baud_rate;
+    if (interframe_ms < 2U) interframe_ms = 2U;
+    HAL_Delay(interframe_ms);
     FlushRx();
 
 #if MB_DEBUG_HEX
@@ -201,7 +217,13 @@ ModbusStatus_t Modbus_ReadRegisters(uint8_t slave, uint8_t fc, uint16_t start,
     }
 
     uint16_t expected = (uint16_t)(5U + 2U * count);
-    HAL_StatusTypeDef hs = HAL_UART_Receive(s_huart, s_rx, expected, MB_RESPONSE_TIMEOUT_MS);
+    /* Include the complete response wire time plus a bounded slave margin.
+     * This keeps large reads valid at 9600 bps without using an unbounded wait. */
+    uint32_t wire_ms = ((uint32_t)expected * bits_per_char * 1000UL + s_baud_rate - 1U) / s_baud_rate;
+    uint32_t timeout_ms = wire_ms + 100U;
+    if (timeout_ms < 50U) timeout_ms = 50U;
+    if (timeout_ms > 1000U) timeout_ms = 1000U;
+    HAL_StatusTypeDef hs = HAL_UART_Receive(s_huart, s_rx, expected, timeout_ms);
     HAL_IWDG_Refresh(&hiwdg);
 
     uint16_t got = (hs == HAL_OK) ? expected : (uint16_t)(expected - s_huart->RxXferCount);
@@ -256,7 +278,7 @@ static void PollDevice(ModbusDevice_t *dev)
 {
     uint32_t t0 = HAL_GetTick();
 
-    Modbus_SetFormat(dev->format);
+    Modbus_SetLineSettings(dev->baud_rate, dev->format);
     bool ok = (dev->poll != NULL) ? dev->poll(dev) : false;
     uint32_t dt = HAL_GetTick() - t0;
 

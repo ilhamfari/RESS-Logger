@@ -16,6 +16,7 @@ public:
     static void setOnRelayCmd(RelayCmdReceivedCallback cb);
     static void setOnTelemetryDelivered(TelemetryDeliveredCallback cb);
     static void reloadConfig(const SystemConfig &cfg);
+    static bool publishOtaResponse(const String &message);
 
 private:
     static void connect();

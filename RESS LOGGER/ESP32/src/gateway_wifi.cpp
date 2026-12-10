@@ -26,6 +26,7 @@ uint32_t s_next_retry_ms = 0;
 uint32_t s_retry_delay_ms = INITIAL_RETRY_MS;
 uint32_t s_last_ap_attempt_ms = 0;
 bool s_ap_started = false;
+bool s_suspended = false;
 
 bool deadlineReached(uint32_t now, uint32_t deadline) {
     return static_cast<int32_t>(now - deadline) >= 0;
@@ -77,6 +78,8 @@ void GatewayWiFi::init(const SystemConfig &cfg) {
 }
 
 void GatewayWiFi::process() {
+    if (s_suspended) return;
+
     const uint32_t now = millis();
 
     if (!s_ap_started && now - s_last_ap_attempt_ms >= AP_RETRY_MS) {
@@ -130,6 +133,11 @@ void GatewayWiFi::process() {
 }
 
 bool GatewayWiFi::requestScan() {
+    if (s_suspended) {
+        Serial.println("[WIFI] Scan rejected while OTA is active");
+        return false;
+    }
+
     int16_t result = WiFi.scanComplete();
     if (result == WIFI_SCAN_RUNNING) {
         return true;
@@ -166,4 +174,10 @@ bool GatewayWiFi::isConnecting() {
 
 bool GatewayWiFi::isAccessPointStarted() {
     return s_ap_started;
+}
+
+void GatewayWiFi::setSuspended(bool suspended) {
+    s_suspended = suspended;
+    Serial.printf("[WIFI] Connection state machine %s for OTA\r\n",
+                  suspended ? "suspended" : "resumed");
 }

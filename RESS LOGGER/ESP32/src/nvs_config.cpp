@@ -30,6 +30,7 @@ void NVSConfigManager::resetDefaults(SystemConfig &cfg) {
 
     cfg.send_interval_min = DEFAULT_INTERVAL_MIN;
     cfg.goodwe_enabled = true;
+    strlcpy(cfg.ota_manifest_url, DEFAULT_OTA_MANIFEST_URL, sizeof(cfg.ota_manifest_url));
     updateDerivedTopics(cfg);
 }
 
@@ -64,6 +65,8 @@ bool NVSConfigManager::loadConfig(SystemConfig &cfg) {
     s_prefs.getString("t_stat", cfg.topic_status, sizeof(cfg.topic_status));
     s_prefs.getString("t_cmd", cfg.topic_cmd, sizeof(cfg.topic_cmd));
 
+    s_prefs.getString("ota_manifest", cfg.ota_manifest_url, sizeof(cfg.ota_manifest_url));
+
     if (strlen(cfg.wifi_ssid) == 0) strlcpy(cfg.wifi_ssid, DEFAULT_WIFI_SSID, sizeof(cfg.wifi_ssid));
     if (strlen(cfg.wifi_pass) == 0) strlcpy(cfg.wifi_pass, DEFAULT_WIFI_PASS, sizeof(cfg.wifi_pass));
     if (strlen(cfg.mqtt_server) == 0) strlcpy(cfg.mqtt_server, DEFAULT_MQTT_SERVER, sizeof(cfg.mqtt_server));
@@ -94,6 +97,8 @@ bool NVSConfigManager::saveConfig(const SystemConfig &cfg) {
     s_prefs.putString("t_tele", cfg.topic_telemetry);
     s_prefs.putString("t_stat", cfg.topic_status);
     s_prefs.putString("t_cmd", cfg.topic_cmd);
+
+    s_prefs.putString("ota_manifest", cfg.ota_manifest_url);
 
     return true;
 }

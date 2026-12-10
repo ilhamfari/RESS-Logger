@@ -328,6 +328,7 @@ void GoodWe_Init(uint8_t slave_id, uint32_t poll_interval_ms)
 
     s_gw_dev.name = "GOODWE";
     s_gw_dev.slave_id = slave_id;
+    s_gw_dev.baud_rate = RESS_MODBUS_BAUD;
     s_gw_dev.dev_type = DEVICE_TYPE_INVERTER;
     s_gw_dev.format = MB_FMT_8N2;
     s_gw_dev.poll_interval_ms = poll_interval_ms;
@@ -442,6 +443,7 @@ void Sungrow_Init(uint8_t slave_id, uint32_t poll_interval_ms)
 
     s_sg_dev.name = "SUNGROW";
     s_sg_dev.slave_id = slave_id;
+    s_sg_dev.baud_rate = RESS_MODBUS_BAUD;
     s_sg_dev.dev_type = DEVICE_TYPE_INVERTER;
     s_sg_dev.format = MB_FMT_8N1;
     s_sg_dev.poll_interval_ms = poll_interval_ms;

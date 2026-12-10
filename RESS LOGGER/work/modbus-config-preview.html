@@ -1,0 +1,270 @@
+<div id="ress-modbus-mock">
+  <style>
+    #ress-modbus-mock {
+      color-scheme: light dark;
+      --ress-bg: light-dark(#eef2f7, #101722);
+      --ress-shell: light-dark(#ffffff, #17202c);
+      --ress-panel: light-dark(#f8fafc, #1d2836);
+      --ress-input: light-dark(#ffffff, #111a25);
+      --ress-text: light-dark(#172033, #edf3fa);
+      --ress-muted: light-dark(#607086, #9fafc1);
+      --ress-border: light-dark(#d8e0ea, #344254);
+      --ress-blue: light-dark(#1565c0, #69aaf5);
+      --ress-blue-soft: light-dark(#e7f1fc, #173657);
+      --ress-green: light-dark(#167348, #66d19e);
+      --ress-green-soft: light-dark(#e5f6ee, #163b2d);
+      --ress-amber: light-dark(#9a5a00, #f3ba63);
+      --ress-amber-soft: light-dark(#fff4dc, #43321b);
+      --ress-red: light-dark(#b42b37, #ff8d96);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    #ress-modbus-mock * { box-sizing: border-box; }
+    #ress-modbus-mock .ress-shell {
+      overflow: hidden;
+      background: var(--ress-shell);
+      color: var(--ress-text);
+      border: 1px solid var(--ress-border);
+      border-radius: 14px;
+    }
+    #ress-modbus-mock .ress-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 14px 18px;
+      background: light-dark(#132a48, #0d1622);
+      color: #f5f8fc;
+    }
+    #ress-modbus-mock .ress-brand { font-weight: 500; letter-spacing: .01em; }
+    #ress-modbus-mock .ress-nav { display: flex; flex-wrap: wrap; gap: 6px; }
+    #ress-modbus-mock .ress-nav span { padding: 6px 9px; color: #c9d7e7; }
+    #ress-modbus-mock .ress-nav .active { color: #ffffff; background: #254b78; border-radius: 6px; }
+    #ress-modbus-mock .ress-main { padding: 18px; background: var(--ress-bg); }
+    #ress-modbus-mock .ress-heading-row,
+    #ress-modbus-mock .ress-device-head,
+    #ress-modbus-mock .ress-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    #ress-modbus-mock h1,
+    #ress-modbus-mock h2,
+    #ress-modbus-mock p { margin: 0; }
+    #ress-modbus-mock h1 { font-size: 20px; font-weight: 500; }
+    #ress-modbus-mock h2 { font-size: 15px; font-weight: 500; }
+    #ress-modbus-mock .ress-subtitle { margin-top: 4px; color: var(--ress-muted); font-size: 13px; }
+    #ress-modbus-mock .ress-summary {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--ress-muted);
+      font-size: 12px;
+    }
+    #ress-modbus-mock .ress-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ress-green); }
+    #ress-modbus-mock .ress-tabs { display: flex; gap: 8px; margin: 16px 0 12px; flex-wrap: wrap; }
+    #ress-modbus-mock button,
+    #ress-modbus-mock input,
+    #ress-modbus-mock select { font: inherit; }
+    #ress-modbus-mock .ress-tab,
+    #ress-modbus-mock .ress-button {
+      border: 1px solid var(--ress-border);
+      border-radius: 7px;
+      background: var(--ress-shell);
+      color: var(--ress-text);
+      padding: 8px 11px;
+    }
+    #ress-modbus-mock .ress-tab[aria-selected="true"] {
+      border-color: var(--ress-blue);
+      background: var(--ress-blue-soft);
+      color: var(--ress-blue);
+    }
+    #ress-modbus-mock .ress-button.primary { background: var(--ress-blue); border-color: var(--ress-blue); color: light-dark(#ffffff, #07101b); }
+    #ress-modbus-mock .ress-button.ghost { background: transparent; }
+    #ress-modbus-mock .ress-panel {
+      background: var(--ress-shell);
+      border: 1px solid var(--ress-border);
+      border-radius: 10px;
+      margin-top: 12px;
+      overflow: hidden;
+    }
+    #ress-modbus-mock .ress-panel-head { padding: 12px 14px; border-bottom: 1px solid var(--ress-border); }
+    #ress-modbus-mock .ress-status { padding: 4px 8px; border-radius: 999px; background: var(--ress-green-soft); color: var(--ress-green); font-size: 12px; }
+    #ress-modbus-mock .ress-device-grid {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(120px, 1fr));
+      gap: 10px;
+      padding: 12px 14px 14px;
+    }
+    #ress-modbus-mock label { display: grid; gap: 5px; color: var(--ress-muted); font-size: 12px; }
+    #ress-modbus-mock input,
+    #ress-modbus-mock select {
+      min-width: 0;
+      width: 100%;
+      border: 1px solid var(--ress-border);
+      border-radius: 6px;
+      background: var(--ress-input);
+      color: var(--ress-text);
+      padding: 7px 8px;
+    }
+    #ress-modbus-mock .ress-table-wrap { overflow-x: auto; }
+    #ress-modbus-mock table { width: 100%; border-collapse: collapse; min-width: 1120px; }
+    #ress-modbus-mock th,
+    #ress-modbus-mock td { border-bottom: 1px solid var(--ress-border); padding: 8px; text-align: left; vertical-align: middle; }
+    #ress-modbus-mock th { color: var(--ress-muted); font-size: 11px; font-weight: 500; background: var(--ress-panel); white-space: nowrap; }
+    #ress-modbus-mock td { font-size: 12px; }
+    #ress-modbus-mock td input,
+    #ress-modbus-mock td select { padding: 6px; min-width: 72px; }
+    #ress-modbus-mock .ress-check { width: 16px; height: 16px; accent-color: var(--ress-blue); }
+    #ress-modbus-mock .ress-key { min-width: 105px; }
+    #ress-modbus-mock .ress-label { min-width: 145px; }
+    #ress-modbus-mock .ress-num { width: 78px; }
+    #ress-modbus-mock .ress-row-actions { white-space: nowrap; color: var(--ress-blue); }
+    #ress-modbus-mock .ress-foot {
+      padding: 11px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      background: var(--ress-panel);
+    }
+    #ress-modbus-mock .ress-note { color: var(--ress-muted); font-size: 12px; }
+    #ress-modbus-mock .ress-warning {
+      margin-top: 12px;
+      padding: 10px 12px;
+      background: var(--ress-amber-soft);
+      color: var(--ress-amber);
+      border-radius: 8px;
+      font-size: 12px;
+    }
+    #ress-modbus-mock .ress-bottom { margin-top: 14px; }
+    #ress-modbus-mock .ress-live { color: var(--ress-green); font-size: 12px; }
+    @media (max-width: 900px) {
+      #ress-modbus-mock .ress-device-grid { grid-template-columns: repeat(3, minmax(120px, 1fr)); }
+    }
+    @media (max-width: 560px) {
+      #ress-modbus-mock .ress-topbar { align-items: flex-start; flex-direction: column; }
+      #ress-modbus-mock .ress-main { padding: 12px; }
+      #ress-modbus-mock .ress-device-grid { grid-template-columns: 1fr 1fr; }
+    }
+  </style>
+
+  <div class="ress-shell">
+    <header class="ress-topbar">
+      <div class="ress-brand">RESS Logger Gateway</div>
+      <div class="ress-nav" aria-label="Application navigation">
+        <span>Overview</span><span>Settings</span><span class="active">Modbus devices</span><span>Firmware</span>
+      </div>
+    </header>
+
+    <main class="ress-main">
+      <div class="ress-heading-row">
+        <div>
+          <h1>Modbus device configuration</h1>
+          <p class="ress-subtitle">Two physical device slots. Templates can be replaced or customized.</p>
+        </div>
+        <div class="ress-summary"><span class="ress-dot"></span> Configuration revision 7 - STM32 synchronized</div>
+      </div>
+
+      <div class="ress-tabs" role="tablist" aria-label="Device slots">
+        <button class="ress-tab" type="button" role="tab" aria-selected="true" data-device-tab="one">Device 1 - GoodWe</button>
+        <button class="ress-tab" type="button" role="tab" aria-selected="false" data-device-tab="two">Device 2 - Sungrow</button>
+      </div>
+
+      <section data-device-panel="one">
+        <div class="ress-panel">
+          <div class="ress-panel-head ress-device-head">
+            <h2>Device 1 settings</h2>
+            <span class="ress-status">Enabled - Online</span>
+          </div>
+          <div class="ress-device-grid">
+            <label>Device template<select><option>GoodWe GW10KT-DT</option><option>Larkin power meter</option><option>Renatta power meter</option><option>Custom device</option></select></label>
+            <label>Payload device key<input value="inv_gw"></label>
+            <label>Slave ID<input type="number" value="247"></label>
+            <label>Baud rate<select><option>9600</option><option>19200</option><option>38400</option></select></label>
+            <label>Serial format<select><option>8N2</option><option>8N1</option><option>8E1</option></select></label>
+            <label>Poll interval<input type="number" value="5000"></label>
+          </div>
+        </div>
+
+        <div class="ress-panel">
+          <div class="ress-panel-head ress-device-head">
+            <div><h2>Register table</h2><p class="ress-subtitle">34 configured - 34 enabled - maximum 48</p></div>
+            <div class="ress-actions"><button class="ress-button ghost" type="button">Load template</button><button class="ress-button" type="button" data-add-row>Add row</button></div>
+          </div>
+          <div class="ress-table-wrap">
+            <table aria-label="GoodWe Modbus register configuration">
+              <thead><tr><th>Use</th><th>MQTT key</th><th>Display label</th><th>FC</th><th>Register</th><th>Registers</th><th>Data type</th><th>Word order</th><th>Scale</th><th>Offset</th><th>Unit</th><th>Transform</th><th>Action</th></tr></thead>
+              <tbody data-point-body>
+                <tr><td><input class="ress-check" type="checkbox" checked aria-label="Enable serial"></td><td><input class="ress-key" value="serial"></td><td><input class="ress-label" value="Device serial"></td><td><select><option>03</option><option>04</option></select></td><td><input class="ress-num" value="512"></td><td><input class="ress-num" value="8"></td><td><select><option>ASCII</option></select></td><td><select><option>ABCD</option></select></td><td><input class="ress-num" value="1"></td><td><input class="ress-num" value="0"></td><td><input value="-"></td><td><select><option>ASCII trim</option></select></td><td class="ress-row-actions">Duplicate - Delete</td></tr>
+                <tr><td><input class="ress-check" type="checkbox" checked aria-label="Enable phase A voltage"></td><td><input class="ress-key" value="v_a"></td><td><input class="ress-label" value="Phase A voltage"></td><td><select><option>03</option><option>04</option></select></td><td><input class="ress-num" value="554"></td><td><input class="ress-num" value="1"></td><td><select><option>U16</option><option>S16</option></select></td><td><select><option>AB</option></select></td><td><input class="ress-num" value="0.1"></td><td><input class="ress-num" value="0"></td><td><input value="V"></td><td><select><option>Linear</option></select></td><td class="ress-row-actions">Duplicate - Delete</td></tr>
+                <tr><td><input class="ress-check" type="checkbox" checked aria-label="Enable phase B voltage"></td><td><input class="ress-key" value="v_b"></td><td><input class="ress-label" value="Phase B voltage"></td><td><select><option>03</option><option>04</option></select></td><td><input class="ress-num" value="555"></td><td><input class="ress-num" value="1"></td><td><select><option>U16</option><option>S16</option></select></td><td><select><option>AB</option></select></td><td><input class="ress-num" value="0.1"></td><td><input class="ress-num" value="0"></td><td><input value="V"></td><td><select><option>Linear</option></select></td><td class="ress-row-actions">Duplicate - Delete</td></tr>
+                <tr><td><input class="ress-check" type="checkbox" checked aria-label="Enable active power"></td><td><input class="ress-key" value="inv_p_out"></td><td><input class="ress-label" value="Active output power"></td><td><select><option>03</option><option>04</option></select></td><td><input class="ress-num" value="563"></td><td><input class="ress-num" value="1"></td><td><select><option>U16</option><option>S16</option></select></td><td><select><option>AB</option></select></td><td><input class="ress-num" value="1"></td><td><input class="ress-num" value="0"></td><td><input value="W"></td><td><select><option>Linear</option></select></td><td class="ress-row-actions">Duplicate - Delete</td></tr>
+                <tr><td><input class="ress-check" type="checkbox" checked aria-label="Enable PV power"></td><td><input class="ress-key" value="pv_p"></td><td><input class="ress-label" value="PV power total"></td><td><select><option>-</option></select></td><td><input class="ress-num" value="-"></td><td><input class="ress-num" value="0"></td><td><select><option>Float</option></select></td><td><select><option>-</option></select></td><td><input class="ress-num" value="1"></td><td><input class="ress-num" value="0"></td><td><input value="W"></td><td><select><option>Computed: mppt1_p + mppt2_p</option></select></td><td class="ress-row-actions">Duplicate - Delete</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="ress-foot"><span class="ress-note">Invalid, unavailable, disabled, or stale points are omitted from MQTT. Numeric zero remains valid.</span><button class="ress-button" type="button" data-test-read>Validate and test read</button></div>
+        </div>
+      </section>
+
+      <section data-device-panel="two" hidden>
+        <div class="ress-panel">
+          <div class="ress-panel-head ress-device-head"><h2>Device 2 settings</h2><span class="ress-status">Enabled - Online</span></div>
+          <div class="ress-device-grid">
+            <label>Device template<select><option>Sungrow inverter</option><option>Larkin power meter</option><option>Renatta power meter</option><option>Custom device</option></select></label>
+            <label>Payload device key<input value="inv_sg"></label>
+            <label>Slave ID<input type="number" value="3"></label>
+            <label>Baud rate<select><option>9600</option><option>19200</option><option>38400</option></select></label>
+            <label>Serial format<select><option>8N1</option><option>8N2</option><option>8E1</option></select></label>
+            <label>Poll interval<input type="number" value="5000"></label>
+          </div>
+        </div>
+        <div class="ress-panel">
+          <div class="ress-panel-head ress-device-head"><div><h2>Register table</h2><p class="ress-subtitle">8 configured - 8 enabled - maximum 48</p></div><div class="ress-actions"><button class="ress-button ghost" type="button">Load template</button><button class="ress-button" type="button">Add row</button></div></div>
+          <div class="ress-table-wrap">
+            <table aria-label="Sungrow Modbus register configuration">
+              <thead><tr><th>Use</th><th>MQTT key</th><th>Display label</th><th>FC</th><th>Register</th><th>Registers</th><th>Data type</th><th>Word order</th><th>Scale</th><th>Offset</th><th>Unit</th><th>Transform</th><th>Action</th></tr></thead>
+              <tbody>
+                <tr><td><input class="ress-check" type="checkbox" checked aria-label="Enable PV voltage"></td><td><input class="ress-key" value="mppt1_v"></td><td><input class="ress-label" value="PV input voltage"></td><td><select><option>04</option><option>03</option></select></td><td><input class="ress-num" value="5010"></td><td><input class="ress-num" value="1"></td><td><select><option>U16</option></select></td><td><select><option>AB</option></select></td><td><input class="ress-num" value="0.1"></td><td><input class="ress-num" value="0"></td><td><input value="V"></td><td><select><option>Linear</option></select></td><td class="ress-row-actions">Duplicate - Delete</td></tr>
+                <tr><td><input class="ress-check" type="checkbox" checked aria-label="Enable PV power"></td><td><input class="ress-key" value="pv_p"></td><td><input class="ress-label" value="PV power"></td><td><select><option>04</option><option>03</option></select></td><td><input class="ress-num" value="5016"></td><td><input class="ress-num" value="2"></td><td><select><option>U32</option><option>S32</option></select></td><td><select><option>CDAB</option><option>ABCD</option></select></td><td><input class="ress-num" value="1"></td><td><input class="ress-num" value="0"></td><td><input value="W"></td><td><select><option>Linear</option></select></td><td class="ress-row-actions">Duplicate - Delete</td></tr>
+                <tr><td><input class="ress-check" type="checkbox" checked aria-label="Enable status"></td><td><input class="ress-key" value="inv_status"></td><td><input class="ress-label" value="Inverter status"></td><td><select><option>04</option><option>03</option></select></td><td><input class="ress-num" value="12999"></td><td><input class="ress-num" value="1"></td><td><select><option>U16</option></select></td><td><select><option>AB</option></select></td><td><input class="ress-num" value="1"></td><td><input class="ress-num" value="0"></td><td><input value="-"></td><td><select><option>Enum map</option></select></td><td class="ress-row-actions">Duplicate - Delete</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="ress-foot"><span class="ress-note">The compiler merges adjacent registers into efficient read blocks before sending the configuration to STM32.</span><button class="ress-button" type="button" data-test-read>Validate and test read</button></div>
+        </div>
+      </section>
+
+      <div class="ress-warning">Saving creates a new configuration revision. The ESP32 keeps the editable copy; STM32 validates it and stores an atomic backup before activating it.</div>
+      <div class="ress-bottom ress-actions">
+        <span class="ress-live" role="status" aria-live="polite" data-live>Ready to validate.</span>
+        <div class="ress-actions"><button class="ress-button ghost" type="button">Discard changes</button><button class="ress-button primary" type="button">Save and apply to STM32</button></div>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    (() => {
+      const root = document.getElementById('ress-modbus-mock');
+      const tabs = [...root.querySelectorAll('[data-device-tab]')];
+      const panels = [...root.querySelectorAll('[data-device-panel]')];
+      const live = root.querySelector('[data-live]');
+      tabs.forEach((tab) => tab.addEventListener('click', () => {
+        const target = tab.dataset.deviceTab;
+        tabs.forEach((item) => item.setAttribute('aria-selected', item === tab ? 'true' : 'false'));
+        panels.forEach((panel) => { panel.hidden = panel.dataset.devicePanel !== target; });
+        live.textContent = target === 'one' ? 'Editing Device 1 - GoodWe.' : 'Editing Device 2 - Sungrow.';
+      }));
+      root.querySelectorAll('[data-test-read]').forEach((button) => button.addEventListener('click', () => {
+        live.textContent = 'Configuration valid. Test read would run only after implementation and user approval.';
+      }));
+      const add = root.querySelector('[data-add-row]');
+      if (add) add.addEventListener('click', () => {
+        live.textContent = 'A new table row would be added here; no firmware setting has been changed.';
+      });
+    })();
+  </script>
+</div>

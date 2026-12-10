@@ -10,8 +10,11 @@
 #include "web_server.h"
 #include "display_status.h"
 #include "gateway_wifi.h"
+#include "ota_manager.h"
+#include "modbus_config.h"
 
 static SystemConfig g_cfg;
+static ModbusSystemConfig g_modbus_cfg;
 static uint32_t s_next_poll_epoch = 0;
 static bool s_poll_pending = false;
 static uint32_t s_poll_sent_tick = 0;
@@ -21,6 +24,12 @@ static bool s_publishing_replay = false;
 static bool s_last_mqtt_connected = false;
 static uint32_t s_last_led_tick = 0;
 static bool s_led_state = false;
+static uint32_t s_next_unsynced_poll_ms = 0;
+
+static bool hasEnabledModbusDevice() {
+    for (uint8_t i = 0; i < MODBUS_DEVICE_SLOTS; ++i) if (g_modbus_cfg.devices[i].enabled) return true;
+    return false;
+}
 
 static void onSnapshotReceived(const TelemetrySnapshot &snap) {
     Serial.printf("[MAIN] Full snapshot received from STM32 (seq=%lu)\r\n", (unsigned long)snap.seq);
@@ -75,13 +84,17 @@ static void onRelayAck(uint8_t channel, uint8_t state) {
 static void onGoodWeToggle(bool enabled) {
     g_cfg.goodwe_enabled = enabled;
     NVSConfigManager::saveConfig(g_cfg);
-    STM32UARTBridge::sendGoodWeEnable(enabled);
+    g_modbus_cfg.devices[0].enabled = enabled;
+    if (!enabled && !g_modbus_cfg.devices[1].enabled) g_modbus_cfg.devices[1].enabled = true;
+    bool stored = ModbusConfigManager::save(g_modbus_cfg);
+    bool applied = stored && STM32UARTBridge::sendModbusConfig(g_modbus_cfg);
 
     if (!enabled) {
         s_poll_pending = false;
         s_next_poll_epoch = 0U;
     }
-    Serial.printf("[MAIN] GoodWe acquisition %s from web UI\r\n", enabled ? "ENABLED" : "DISABLED");
+    Serial.printf("[MAIN] Device 1 acquisition %s from web UI (STM32 %s)\r\n",
+                  enabled ? "ENABLED" : "DISABLED", applied ? "applied" : "apply failed");
 }
 
 void setup() {
@@ -90,6 +103,17 @@ void setup() {
     Serial.println("\r\n========================================");
     Serial.printf("RESS Logger ESP32-S3 Gateway v%s\r\n", FIRMWARE_VERSION);
     Serial.println("========================================");
+
+    const uint32_t flash_mb = ESP.getFlashChipSize() / (1024UL * 1024UL);
+    const bool psram_ok = psramFound();
+    const uint32_t psram_mb = psram_ok ? ESP.getPsramSize() / (1024UL * 1024UL) : 0U;
+    Serial.printf("[HW] Flash: %lu MB, PSRAM: %lu MB (%s)\r\n",
+                  static_cast<unsigned long>(flash_mb),
+                  static_cast<unsigned long>(psram_mb),
+                  psram_ok ? "OK" : "NOT FOUND");
+    if (flash_mb < 16U || psram_mb < 8U) {
+        Serial.println("[HW] WARNING: Expected ESP32-S3-WROOM-1-N16R8 hardware");
+    }
 
     pinMode(LED_PIN, OUTPUT);
     digitalWrite(LED_PIN, LOW);
@@ -101,11 +125,19 @@ void setup() {
 
     // 1. Load Configurations from Flash
     NVSConfigManager::loadConfig(g_cfg);
+    ModbusConfigManager::load(g_modbus_cfg);
+    /* Device 1 is now owned by the Modbus table.  Mirror it into the legacy
+     * status field so the existing dashboard switch remains consistent. */
+    g_cfg.goodwe_enabled = g_modbus_cfg.devices[0].enabled;
     Serial.printf("[CFG] Board ID : %s\r\n", g_cfg.board_id);
     Serial.printf("[CFG] Target AP: %s\r\n", g_cfg.wifi_ssid);
     Serial.printf("[CFG] MQTT Srv : %s:%u\r\n", g_cfg.mqtt_server, g_cfg.mqtt_port);
     Serial.printf("[CFG] Interval : %u min\r\n", g_cfg.send_interval_min);
-    Serial.printf("[CFG] GoodWe   : %s\r\n", g_cfg.goodwe_enabled ? "ENABLED" : "DISABLED");
+    Serial.printf("[CFG] Device 1: %s\r\n", g_cfg.goodwe_enabled ? "ENABLED" : "DISABLED");
+    Serial.printf("[CFG] Modbus revision %lu: D1=%s D2=%s\r\n",
+                  (unsigned long)g_modbus_cfg.revision,
+                  g_modbus_cfg.devices[0].enabled ? g_modbus_cfg.devices[0].device_key : "OFF",
+                  g_modbus_cfg.devices[1].enabled ? g_modbus_cfg.devices[1].device_key : "OFF");
 
     // 2. Setup STM32 UART Bridge
     STM32UARTBridge::init();
@@ -127,7 +159,10 @@ void setup() {
     delay(30);
     STM32UARTBridge::sendRelayCommand(4, r4);
     delay(30);
-    STM32UARTBridge::sendGoodWeEnable(g_cfg.goodwe_enabled);
+    delay(100);
+    if (!STM32UARTBridge::sendModbusConfig(g_modbus_cfg)) {
+        Serial.println("[CFG] Failed to send Modbus configuration to STM32");
+    }
 
     // 3. Keep the configuration AP available while the station connects in
     // the background with bounded attempts and exponential retry backoff.
@@ -140,6 +175,7 @@ void setup() {
 
     // 5. Setup background NTP synchronization
     NTPTimeManager::init();
+    OTAManager::init(g_cfg);
 
     // 6. Setup MQTT
     MQTTManager::init(g_cfg);
@@ -147,7 +183,7 @@ void setup() {
     MQTTManager::setOnTelemetryDelivered(onTelemetryDelivered);
 
     // 7. Setup Web Server
-    WebServerManager::init(g_cfg);
+    WebServerManager::init(g_cfg, g_modbus_cfg);
     WebServerManager::setOnRelayToggle(onRelayCommand);
     WebServerManager::setOnGoodWeToggle(onGoodWeToggle);
 
@@ -157,11 +193,13 @@ void setup() {
 }
 
 void loop() {
-    // Process core event loops
+    // Serve HTTP first. Network maintenance below may occasionally wait on a
+    // socket, so prioritizing the web server keeps the UI responsive.
     STM32UARTBridge::process();
+    WebServerManager::process();
     GatewayWiFi::process();
     MQTTManager::process();
-    WebServerManager::process();
+    OTAManager::process();
     NTPTimeManager::process();
     DisplayStatus::process();
 
@@ -197,7 +235,8 @@ void loop() {
                 s_replay_request_due = true;
             }
         }
-    } else if (g_cfg.goodwe_enabled && STM32UARTBridge::isTimeAcked() && epoch_now >= MIN_VALID_EPOCH) {
+    } else if (hasEnabledModbusDevice() && STM32UARTBridge::isTimeAcked() && epoch_now >= MIN_VALID_EPOCH) {
+        s_next_unsynced_poll_ms = 0U;
         if (s_next_poll_epoch == 0U) {
             s_next_poll_epoch = ((epoch_now / interval_s) + 1U) * interval_s;
             Serial.printf("[MAIN] Next telemetry minute epoch=%lu\r\n",
@@ -231,9 +270,25 @@ void loop() {
         s_next_poll_epoch = 0U;
         s_poll_pending = false;
         static uint32_t s_last_time_wait_log = 0;
-        if (g_cfg.goodwe_enabled && (now - s_last_time_wait_log) >= 30000UL) {
-            s_last_time_wait_log = now;
-            Serial.println("[MAIN] Waiting for NTP time to be confirmed by STM32 before polling...");
+        if (hasEnabledModbusDevice()) {
+            uint32_t interval_ms = (uint32_t)g_cfg.send_interval_min * 60000UL;
+            if (interval_ms == 0U) interval_ms = 60000UL;
+            if (s_next_unsynced_poll_ms == 0U) s_next_unsynced_poll_ms = now + interval_ms;
+            if (!s_poll_pending && static_cast<int32_t>(now - s_next_unsynced_poll_ms) >= 0) {
+                s_next_unsynced_poll_ms = now + interval_ms;
+                s_poll_pending = true;
+                s_poll_sent_tick = now;
+                Serial.println("[MAIN] No NTP: requesting RTC-timestamped SD snapshot");
+                if (!STM32UARTBridge::requestTelemetry(0U, (int16_t)WiFi.RSSI(),
+                                                        millis() / 1000U, FIRMWARE_VERSION)) {
+                    s_poll_pending = false;
+                }
+            }
+            if (s_poll_pending && now - s_poll_sent_tick >= 30000UL) s_poll_pending = false;
+            if ((now - s_last_time_wait_log) >= 30000UL) {
+                s_last_time_wait_log = now;
+                Serial.println("[MAIN] Waiting for NTP; STM32 may log using RTC");
+            }
         }
     }
 

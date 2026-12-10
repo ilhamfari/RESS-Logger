@@ -95,8 +95,9 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
-  /* I2C1 (RTC/EEPROM) is dead on this board: not initialised. Time comes from the ESP32. */
-  /* MX_I2C1_Init(); */
+  /* Repaired I2C1 bus: RTC is probed once by RESS_App_Init(). A failed probe
+   * is non-fatal; runtime then waits for NTP without retrying/blocking. */
+  MX_I2C1_Init();
   MX_SPI1_Init();
   MX_SPI3_Init();
   MX_USART1_UART_Init();

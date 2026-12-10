@@ -8,6 +8,8 @@
 #include "relay.h"
 #include "datalogger.h"
 #include "esp_bridge.h"
+#include "configurable_modbus.h"
+#include "i2c.h"
 #include "usart.h"
 #include <string.h>
 
@@ -18,6 +20,8 @@ static uint32_t        s_last_rtc_warn_tick;
 static RessTimeSource_t s_time_src;
 static uint32_t        s_sync_tick;
 static uint32_t        s_last_time_req;
+static DS3231_Handle_t s_rtc;
+static bool            s_rtc_available;
 
 static RessSnapshot_t  s_snap;      /* most recent snapshot */
 static RessSnapshot_t  s_replay_snap;
@@ -56,8 +60,9 @@ static void IncrementSecond(DS3231_Time_t *t)
     t->year++;
 }
 
-/* Software clock: the time is set by the ESP32 (NTP) or the console and then
- * advanced from HAL_GetTick(). The I2C bus / DS3231 is not used at all. */
+/* Software clock: seeded once by a valid DS3231 at boot, or later by ESP32
+ * NTP/console time, then advanced from HAL_GetTick().  The RTC is deliberately
+ * not polled in this loop, so a failed I2C bus cannot stall acquisition. */
 static void RefreshTime(void)
 {
     uint32_t tick = HAL_GetTick();
@@ -196,7 +201,7 @@ static void TakeSnapshot(uint32_t scheduled_epoch, int16_t rssi, uint32_t uptime
     s->seq = NextSeq(&s->time);
     s->epoch = scheduled_epoch;
     s->time_valid = s_time_valid;
-    GoodWe_GetLatest(&s->goodwe);
+    (void)CM_GetSnapshot(&s->modbus);
     s->relays = Relay_GetMask();
     if (fw_version != NULL && fw_version[0] != '\0')
     {
@@ -207,8 +212,9 @@ static void TakeSnapshot(uint32_t scheduled_epoch, int16_t rssi, uint32_t uptime
     }
     s->sent = false;
 
-    RESS_LOG("APP", "snapshot seq=%lu goodwe=%d relays=0x%X", (unsigned long)s->seq,
-             (int)s->goodwe.online, (unsigned)s->relays);
+    RESS_LOG("APP", "snapshot seq=%lu devices=%u cfg=%lu relays=0x%X", (unsigned long)s->seq,
+             (unsigned)s->modbus.device_count, (unsigned long)s->modbus.revision,
+             (unsigned)s->relays);
 }
 
 /* Take a snapshot and log it to SD. Offline devices are written as NA, so a
@@ -227,9 +233,9 @@ static bool SnapshotAndLog(uint32_t scheduled_epoch, int16_t rssi, uint32_t upti
 static void OnReqTele(uint32_t scheduled_epoch, int16_t rssi, uint32_t uptime,
                       const char *fw_version)
 {
-    if (!GoodWe_IsEnabled())
+    if (CM_GetEnabledDeviceCount() == 0U)
     {
-        RESS_LOG("APP", "telemetry request ignored: GoodWe acquisition disabled");
+        RESS_LOG("APP", "telemetry request ignored: no configured Modbus device");
         return;
     }
 
@@ -269,7 +275,8 @@ static int OnCmdRelay(uint8_t channel, uint8_t state)
 
 static void OnCmdGoodWe(bool enabled)
 {
-    GoodWe_SetEnabled(enabled);
+    (void)enabled;
+    RESS_LOG("APP", "legacy GOODWE toggle ignored; use two-device configuration");
 }
 
 static void OnAckTele(uint32_t seq, bool success)
@@ -326,12 +333,41 @@ void RESS_App_Init(void)
     RESS_LOG("APP", "==== RESS V logger start, device=%s ====", RESS_DEVICE_ID);
 
     s_last_rtc_tick = HAL_GetTick();
-    RESS_LOG("TIME", "software clock (no I2C/DS3231), waiting for NTP from ESP32");
+    DS3231_Init(&s_rtc, &hi2c1);
+    DS3231_Time_t rtc_time;
+    /* One bounded probe only.  A reachable RTC with an invalid/OSF time is
+     * kept available so the first NTP update can initialize it.  A missing or
+     * failed I2C bus is never retried during this boot. */
+    s_rtc_available = HAL_I2C_IsDeviceReady(&hi2c1, DS3231_ADDR, 1U, 20U) == HAL_OK;
+    bool rtc_time_valid = s_rtc_available && DS3231_GetTime(&s_rtc, &rtc_time) == HAL_OK &&
+                          rtc_time.year >= 2026U && rtc_time.year <= 2099U &&
+                          rtc_time.month >= 1U && rtc_time.month <= 12U &&
+                          rtc_time.date >= 1U && rtc_time.date <= 31U &&
+                          rtc_time.hour <= 23U && rtc_time.minute <= 59U && rtc_time.second <= 59U;
+    if (rtc_time_valid)
+    {
+        s_now = rtc_time;
+        s_time_valid = true;
+        s_time_src = TIME_SRC_RTC;
+        s_sync_tick = s_last_rtc_tick;
+        DataLogger_UpdateFatTime(&s_now);
+        RESS_LOG("TIME", "RTC valid at boot: %04u-%02u-%02u %02u:%02u:%02u UTC",
+                 (unsigned)s_now.year, (unsigned)s_now.month, (unsigned)s_now.date,
+                 (unsigned)s_now.hour, (unsigned)s_now.minute, (unsigned)s_now.second);
+    }
+    else if (s_rtc_available)
+    {
+        RESS_LOG("TIME", "RTC detected but time invalid; waiting for NTP to initialize it");
+    }
+    else
+    {
+        RESS_LOG("TIME", "RTC unavailable/invalid; disabled for this boot, waiting for NTP");
+    }
 
     Relay_Init();
 
     Modbus_Init(&huart1);
-    GoodWe_Init(RESS_GOODWE_SLAVE_ID, RESS_GOODWE_POLL_MS);
+    CM_Init();
 
     DataLogger_Init();
     ESP_Bridge_Init(&huart3, &s_handlers);
@@ -357,16 +393,12 @@ void RESS_App_Process(void)
 
 void RESS_App_PrintMeter(void)
 {
-    PowerMeter_Data_t data;
-    (void)PowerMeter_GetLatest(&data);
-    PowerMeter_PrintDebug(&data);
+    CM_PrintStatus();
 }
 
 void RESS_App_PrintInverters(void)
 {
-    GoodWe_Data_t d;
-    GoodWe_GetLatest(&d);
-    GoodWe_PrintDebug(&d);
+    CM_PrintStatus();
     RESS_LOG("RELAY", "mask=0x%X", (unsigned)Relay_GetMask());
 }
 
@@ -397,6 +429,12 @@ bool RESS_App_SetTime(uint16_t year, uint8_t month, uint8_t date,
     s_time_src = TIME_SRC_MANUAL; /* OnCmdTime() overrides this to NTP */
     DataLogger_UpdateFatTime(&s_now);
 
+    if (s_rtc_available && DS3231_SetTime(&s_rtc, &s_now) != HAL_OK)
+    {
+        s_rtc_available = false;
+        RESS_LOG("TIME", "RTC write failed; RTC disabled until next boot");
+    }
+
     RESS_LOG("TIME", "software clock set: %04u-%02u-%02u %02u:%02u:%02u UTC", (unsigned)year,
              (unsigned)month, (unsigned)date, (unsigned)hour, (unsigned)minute, (unsigned)second);
     return true;
@@ -404,12 +442,8 @@ bool RESS_App_SetTime(uint16_t year, uint8_t month, uint8_t date,
 
 void RESS_App_GetDeviceStatus(bool *meter_on, bool *goodwe_on, bool *sungrow_on)
 {
-    GoodWe_Data_t g;
-
-    GoodWe_GetLatest(&g);
-
-    if (meter_on != NULL)   { *meter_on = false; }
-    if (goodwe_on != NULL)  { *goodwe_on = g.online; }
+    if (meter_on != NULL)   { *meter_on = CM_GetDeviceOnline(1U); }
+    if (goodwe_on != NULL)  { *goodwe_on = CM_GetDeviceOnline(0U); }
     if (sungrow_on != NULL) { *sungrow_on = false; }
 }
 

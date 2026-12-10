@@ -11,6 +11,7 @@
 #include "ds3231.h"
 #include "inverters.h"
 #include "power_meter.h"
+#include "configurable_modbus.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -26,6 +27,7 @@ typedef struct
     PowerMeter_Data_t meter;
     GoodWe_Data_t     goodwe;
     Inverter_Data_t   sungrow;
+    CM_Snapshot_t     modbus;
     bool              gateway_health_valid;
     int16_t           gateway_rssi;
     uint32_t          gateway_uptime;

@@ -2,13 +2,14 @@
 
 #include <Arduino.h>
 #include "nvs_config.h"
+#include "modbus_config.h"
 
 typedef void (*WebRelayToggleCallback)(uint8_t channel, uint8_t state);
 typedef void (*WebGoodWeToggleCallback)(bool enabled);
 
 class WebServerManager {
 public:
-    static void init(SystemConfig &cfg);
+    static void init(SystemConfig &cfg, ModbusSystemConfig &modbusCfg);
     static void process();
     static void setOnRelayToggle(WebRelayToggleCallback cb);
     static void setOnGoodWeToggle(WebGoodWeToggleCallback cb);
@@ -24,4 +25,10 @@ private:
     static void handleApiStatus();
     static void handleWifiScan();
     static void handleNtpSync();
+    static void handleModbusPage();
+    static void handleSaveModbus();
+    static void handleUpdatePage();
+    static void handleOtaUploadComplete();
+    static void handleOtaUploadData();
+    static void handleOtaStatus();
 };

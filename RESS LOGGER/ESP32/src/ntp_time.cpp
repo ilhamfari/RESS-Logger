@@ -29,7 +29,7 @@ static const char *const HTTP_TIME_URLS[] = {
 static const size_t HTTP_TIME_URL_COUNT = sizeof(HTTP_TIME_URLS) / sizeof(HTTP_TIME_URLS[0]);
 
 static const uint32_t SNTP_RETRY_MS = 15000;    // rotate server set while unsynced
-static const uint32_t HTTP_RETRY_MS = 20000;    // HTTP fallback attempt period
+static const uint32_t HTTP_RETRY_MS = 60000;    // HTTP fallback attempt period
 static const uint32_t DIAG_PERIOD_MS = 10000;   // diagnostics print while unsynced
 static const uint32_t STM32_ACKED_REFRESH_MS = 600000UL;
 static const uint32_t STM32_UNACKED_RETRY_MS = 5000;
@@ -41,6 +41,7 @@ static uint32_t s_last_http_try = 0;
 static uint32_t s_last_diag = 0;
 static uint32_t s_unsynced_since = 0;
 static size_t   s_pool_index = 0;
+static size_t   s_http_url_index = 0;
 static bool s_has_synced_stm32 = false;
 static bool s_last_wifi_connected = false;
 static volatile bool s_sntp_done = false;       // set from the SNTP task callback
@@ -151,39 +152,39 @@ static bool parseHttpDate(const String &s, uint32_t &epoch) {
 }
 
 static bool httpTimeFallback() {
-    for (size_t i = 0; i < HTTP_TIME_URL_COUNT; i++) {
-        HTTPClient http;
-        http.setConnectTimeout(4000);
-        http.setTimeout(4000);
-        const char *keys[] = {"Date"};
-        http.collectHeaders(keys, 1);
-        if (!http.begin(HTTP_TIME_URLS[i])) {
-            continue;
-        }
-        int code = http.GET();
-        String date = http.hasHeader("Date") ? http.header("Date") : String();
-        http.end();
+    // Try one endpoint per cycle. Trying every endpoint sequentially used to
+    // block loopTask (and therefore the web server) for up to 12 seconds.
+    const char *url = HTTP_TIME_URLS[s_http_url_index % HTTP_TIME_URL_COUNT];
+    s_http_url_index = (s_http_url_index + 1U) % HTTP_TIME_URL_COUNT;
 
-        Serial.printf("[NTP] HTTP time via %s -> code=%d date='%s'\r\n", HTTP_TIME_URLS[i], code, date.c_str());
-        uint32_t epoch;
-        if (date.length() > 0 && parseHttpDate(date, epoch)) {
-            if (NTPTimeManager::setFromEpoch(epoch, "http-date")) {
-                return true;
-            }
-        }
+    HTTPClient http;
+    http.setConnectTimeout(1500);
+    http.setTimeout(1500);
+    const char *keys[] = {"Date"};
+    http.collectHeaders(keys, 1);
+    if (!http.begin(url)) {
+        return false;
+    }
+
+    int code = http.GET();
+    String date = http.hasHeader("Date") ? http.header("Date") : String();
+    http.end();
+
+    Serial.printf("[NTP] HTTP time via %s -> code=%d date='%s'\r\n",
+                  url, code, date.c_str());
+    uint32_t epoch;
+    if (date.length() > 0 && parseHttpDate(date, epoch)) {
+        return NTPTimeManager::setFromEpoch(epoch, "http-date");
     }
     return false;
 }
 
 static void printDiagnostics() {
-    IPAddress ip;
-    bool dns_ok = WiFi.hostByName(NTP_POOL[0], ip);
-    Serial.printf("[NTP] NOT SYNCED for %lu s | wifi=%d ip=%s gw=%s dns=%s | resolve %s: %s%s\r\n",
+    // Avoid a synchronous DNS lookup in this periodic diagnostic path.
+    Serial.printf("[NTP] NOT SYNCED for %lu s | wifi=%d ip=%s gw=%s dns=%s\r\n",
                   (unsigned long)((millis() - s_unsynced_since) / 1000),
                   (int)WiFi.status(), WiFi.localIP().toString().c_str(),
-                  WiFi.gatewayIP().toString().c_str(), WiFi.dnsIP().toString().c_str(),
-                  NTP_POOL[0], dns_ok ? "OK " : "FAILED",
-                  dns_ok ? ip.toString().c_str() : " (no DNS/internet: check router uplink)");
+                  WiFi.gatewayIP().toString().c_str(), WiFi.dnsIP().toString().c_str());
 }
 
 bool NTPTimeManager::syncToSTM32() {

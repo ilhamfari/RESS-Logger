@@ -67,6 +67,57 @@ static const char *OnOff(bool v)
     return v ? "ON" : "OFF";
 }
 
+static void Print_I2CScan(void)
+{
+    static const struct { uint8_t addr7; const char *name; } known[] = {
+        { 0x3CU,              "OLED (SSD1306/SH1106)" },
+        { 0x3DU,              "OLED (SSD1306/SH1106)" },
+        { ADS1115_ADDR  >> 1, "ADS1115 (ADC)"      },
+        { DS3231_ADDR   >> 1, "DS3231 (RTC)"       },
+        { AT24C256_ADDR >> 1, "AT24C256 (EEPROM)"  },
+    };
+
+    /* I2C1 is normally initialized at boot for the one-shot RTC probe.  Keep
+     * this guard so CHECK also works after a peripheral-level reset. */
+    if (hi2c1.Instance != I2C1 || hi2c1.State == HAL_I2C_STATE_RESET)
+    {
+        MX_I2C1_Init();
+    }
+
+    printf("\r\nI2C1 BUS SCAN (PB6=SCL, PB7=SDA):\r\n");
+    uint8_t found_count = 0U;
+
+    for (uint8_t addr7 = 0x08U; addr7 <= 0x77U; addr7++)
+    {
+        /* A complete scan can exceed the watchdog period when the bus is
+         * empty, because each address must wait for its timeout. */
+        HAL_IWDG_Refresh(&hiwdg);
+        if (HAL_I2C_IsDeviceReady(&hi2c1, (uint16_t)(addr7 << 1), 2U, 5U) == HAL_OK)
+        {
+            const char *name = "unknown device";
+            for (uint8_t k = 0U; k < (uint8_t)(sizeof(known) / sizeof(known[0])); k++)
+            {
+                if (known[k].addr7 == addr7)
+                {
+                    name = known[k].name;
+                    break;
+                }
+            }
+            printf("  0x%02X  %s\r\n", addr7, name);
+            found_count++;
+        }
+    }
+
+    if (found_count == 0U)
+    {
+        printf("  (nothing responded)\r\n");
+    }
+    else
+    {
+        printf("  Devices found     : %u\r\n", (unsigned)found_count);
+    }
+}
+
 static void Report_Devices(void)
 {
     bool goodwe;
@@ -153,6 +204,10 @@ static void Report_Time(void)
     else if (src == TIME_SRC_NTP)
     {
         printf("  Time Status       : VALID (Calculated via NTP from ESP32, synced %lu s ago)\r\n", (unsigned long)age_s);
+    }
+    else if (src == TIME_SRC_RTC)
+    {
+        printf("  Time Status       : VALID (RTC fallback, boot age %lu s)\r\n", (unsigned long)age_s);
     }
     else
     {
@@ -254,6 +309,7 @@ static void Cmd_Check(void)
     printf("\r\n" RULE_THICK);
     printf("              RESS LOGGER - SYSTEM STATUS REPORT\r\n");
     printf(RULE_THICK);
+    Print_I2CScan();
     Report_Devices();
     HAL_IWDG_Refresh(&hiwdg);
     Report_Time();
@@ -269,7 +325,7 @@ static void Cmd_Help(void)
 {
     printf("Commands:\r\n");
     printf("  AT     -- toggle the 1Hz sensor heartbeat print ON/OFF\r\n");
-    printf("  CHECK  -- full status report (devices, time, SD, relays)\r\n");
+    printf("  CHECK  -- full status report (I2C scan, devices, time, SD, relays)\r\n");
     printf("  INV    -- latest GoodWe inverter values\r\n");
     printf("  RELAY n s -- set relay n (1..4) to s (0/1)\r\n");
     printf("  LOG    -- write one SD row now\r\n");

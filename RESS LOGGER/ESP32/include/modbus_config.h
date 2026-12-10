@@ -1,0 +1,75 @@
+#pragma once
+
+#include <Arduino.h>
+
+constexpr uint8_t MODBUS_DEVICE_SLOTS = 2;
+constexpr uint8_t MODBUS_MAX_POINTS = 48;
+constexpr size_t MODBUS_KEY_LENGTH = 13;
+constexpr size_t MODBUS_LABEL_LENGTH = 25;
+constexpr size_t MODBUS_UNIT_LENGTH = 9;
+
+enum class ModbusDataType : uint8_t {
+    U16 = 0, S16, U32_BE, S32_BE, U32_LE, S32_LE, FLOAT_ABCD, FLOAT_CDAB, ASCII
+};
+
+enum class ModbusTransform : uint8_t {
+    LINEAR = 0,
+    GOODWE_STATUS,
+    GOODWE_GRID,
+    MULTIPLY,
+    ADD,
+    AVERAGE3,
+    LARKIN_UNSIGNED,
+    LARKIN_SIGNED
+};
+
+struct ModbusPointConfig {
+    bool enabled;
+    bool publish;
+    char key[MODBUS_KEY_LENGTH];
+    char label[MODBUS_LABEL_LENGTH];
+    char unit[MODBUS_UNIT_LENGTH];
+    uint8_t function_code;
+    uint16_t address;
+    uint8_t register_count;
+    ModbusDataType data_type;
+    float scale;
+    float offset;
+    uint8_t decimals;
+    ModbusTransform transform;
+    uint16_t auxiliary_address;
+    int8_t transform_parameter;
+    int8_t source_a;
+    int8_t source_b;
+    int8_t source_c;
+};
+
+struct ModbusDeviceConfig {
+    bool enabled;
+    char template_name[20];
+    char display_name[25];
+    char device_key[MODBUS_KEY_LENGTH];
+    uint8_t slave_id;
+    uint32_t baud_rate;
+    uint8_t serial_format;       // 0=8N1, 1=8N2, 2=8E1
+    uint32_t poll_interval_ms;
+    uint32_t offline_retry_ms;
+    uint8_t point_count;
+    ModbusPointConfig points[MODBUS_MAX_POINTS];
+};
+
+struct ModbusSystemConfig {
+    uint32_t revision;
+    ModbusDeviceConfig devices[MODBUS_DEVICE_SLOTS];
+};
+
+class ModbusConfigManager {
+public:
+    static bool load(ModbusSystemConfig &cfg);
+    static bool save(ModbusSystemConfig &cfg);
+    static void resetDefaults(ModbusSystemConfig &cfg);
+    static bool validate(const ModbusSystemConfig &cfg, String &reason);
+    static bool applyTemplate(ModbusDeviceConfig &device, const String &name);
+    static const char *dataTypeName(ModbusDataType type);
+    static const char *transformName(ModbusTransform transform);
+};

@@ -18,6 +18,8 @@ struct SystemConfig {
     char topic_telemetry[128];
     char topic_status[128];
     char topic_cmd[128];
+
+    char ota_manifest_url[384];
 };
 
 class NVSConfigManager {

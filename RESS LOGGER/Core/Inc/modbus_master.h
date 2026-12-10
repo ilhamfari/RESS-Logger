@@ -65,6 +65,7 @@ typedef struct ModbusDevice_s
 {
     const char        *name;
     uint8_t            slave_id;
+    uint32_t           baud_rate;
     ModbusDeviceType_t dev_type;
     ModbusFormat_t     format;
     uint32_t           poll_interval_ms;
@@ -89,6 +90,9 @@ bool Modbus_RegisterDevice(ModbusDevice_t *dev);
 
 /** Switch USART1 framing (no-op if already set). */
 void Modbus_SetFormat(ModbusFormat_t fmt);
+
+/** Switch baud and framing for the next device (no-op if unchanged). */
+void Modbus_SetLineSettings(uint32_t baud_rate, ModbusFormat_t fmt);
 
 /**
   * @brief Single blocking read transaction (FC 0x03 or 0x04).
