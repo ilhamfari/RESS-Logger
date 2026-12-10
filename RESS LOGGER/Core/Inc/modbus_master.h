@@ -103,6 +103,13 @@ ModbusStatus_t Modbus_ReadRegisters(uint8_t slave, uint8_t fc, uint16_t start,
                                     uint16_t count, uint8_t *out,
                                     uint8_t *exc_code);
 
+/**
+  * @brief Write one holding register with FC 0x10 (the only write form the
+  *        GoodWe protocol supports). MB_OK means the slave echoed the write.
+  */
+ModbusStatus_t Modbus_WriteRegister(uint8_t slave, uint16_t reg, uint16_t value,
+                                    uint8_t *exc_code);
+
 /** Big-endian register helpers for poll routines. */
 uint16_t Modbus_U16(const uint8_t *data, uint16_t reg_index);
 

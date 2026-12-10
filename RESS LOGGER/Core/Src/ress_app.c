@@ -273,6 +273,14 @@ static int OnCmdRelay(uint8_t channel, uint8_t state)
     return Relay_Get(channel) ? 1 : 0;
 }
 
+static void OnCmdInv(uint8_t action, CM_CtrlResult_t *res)
+{
+    RESS_LOG("APP", "inverter control request: action=%u", (unsigned)action);
+    CM_InverterControl(action, res);
+    RESS_LOG("APP", "inverter control result: %s reason=%s detail=%s",
+             res->ok ? "OK" : "FAIL", res->reason, res->detail);
+}
+
 static void OnCmdGoodWe(bool enabled)
 {
     (void)enabled;
@@ -319,6 +327,7 @@ static const ESP_Handlers_t s_handlers =
     .on_req_pending = OnReqPending,
     .on_cmd_relay = OnCmdRelay,
     .on_cmd_goodwe = OnCmdGoodWe,
+    .on_cmd_inv = OnCmdInv,
     .on_ack_tele = OnAckTele,
     .on_cmd_time = OnCmdTime,
 };

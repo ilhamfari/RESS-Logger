@@ -1,5 +1,6 @@
 #include "configurable_modbus.h"
 #include "ress_config.h"
+#include "iwdg.h"
 #include "ress_util.h"
 #include <math.h>
 #include <stdio.h>
@@ -581,4 +582,138 @@ void CM_PrintStatus(void)
                  (unsigned long)r->config.baud_rate, (unsigned)r->config.point_count,
                  (unsigned)r->plan_count);
     }
+}
+
+/* ---- Inverter remote control (GoodWe GW10KT-DT register map) ---- */
+#define GW_REG_CTRL_ON       288U
+#define GW_REG_CTRL_OFF      289U
+#define GW_REG_CTRL_RESTART  290U
+#define GW_REG_WORK_MODE     564U
+#define GW_VERIFY_WINDOW_MS  5000U
+#define GW_VERIFY_STEP_MS    500U
+
+/* The IWDG times out in ~0.5 s, so long waits must be sliced and refreshed. */
+static void DelayWithWatchdog(uint32_t ms)
+{
+    while (ms > 0U)
+    {
+        uint32_t slice = (ms > 100U) ? 100U : ms;
+        HAL_Delay(slice);
+        HAL_IWDG_Refresh(&hiwdg);
+        ms -= slice;
+    }
+}
+
+static const char *WorkModeText(uint16_t mode)
+{
+    switch (mode)
+    {
+    case 0U: return "standby";
+    case 1U: return "on_grid";
+    case 2U: return "fault";
+    default: return "unknown";
+    }
+}
+
+static void CtrlSet(CM_CtrlResult_t *res, bool ok, const char *reason, const char *detail)
+{
+    res->ok = ok;
+    snprintf(res->reason, sizeof(res->reason), "%s", reason);
+    snprintf(res->detail, sizeof(res->detail), "%s", detail);
+}
+
+static bool ReadWorkMode(uint8_t slave, uint16_t *mode)
+{
+    uint8_t buf[2];
+    if (Modbus_ReadRegisters(slave, MB_FC_READ_HOLDING, GW_REG_WORK_MODE, 1U, buf, NULL) != MB_OK)
+        return false;
+    *mode = Modbus_U16(buf, 0U);
+    return true;
+}
+
+void CM_InverterControl(uint8_t action, CM_CtrlResult_t *res)
+{
+    uint16_t reg;
+    const char *name;
+
+    HAL_IWDG_Refresh(&hiwdg);
+    switch (action)
+    {
+    case CM_CTRL_OFF:     reg = GW_REG_CTRL_OFF;     name = "POWER OFF"; break;
+    case CM_CTRL_ON:      reg = GW_REG_CTRL_ON;      name = "POWER ON";  break;
+    case CM_CTRL_RESTART: reg = GW_REG_CTRL_RESTART; name = "RESTART";   break;
+    default:
+        CtrlSet(res, false, "INVALID", "NA");
+        return;
+    }
+
+    CM_RuntimeDevice_t *r = NULL;
+    for (uint8_t i = 0U; i < CM_MAX_DEVICES; i++)
+    {
+        if (s_runtime[i].registered && s_runtime[i].config.enabled &&
+            strcmp(s_runtime[i].config.device_key, CM_INV_DEVICE_KEY) == 0)
+        {
+            r = &s_runtime[i];
+            break;
+        }
+    }
+    if (r == NULL || !r->bus_device.is_online)
+    {
+        RESS_LOG("CM", "%s refused: inverter offline/not configured", name);
+        CtrlSet(res, false, "OFFLINE", "NA");
+        return;
+    }
+
+    const uint8_t slave = r->config.slave_id;
+    Modbus_SetLineSettings(r->config.baud_rate, r->config.format);
+
+    uint8_t exc = 0U;
+    ModbusStatus_t st = Modbus_WriteRegister(slave, reg, 0U, &exc);
+    if (st != MB_OK)
+    {
+        RESS_LOG("CM", "%s write FAILED: %s", name, Modbus_StatusStr(st));
+        if (st == MB_ERR_EXCEPTION)
+        {
+            char code[12];
+            snprintf(code, sizeof(code), "0x%02X", (unsigned)exc);
+            CtrlSet(res, false, "EXC", code);
+        }
+        else
+        {
+            CtrlSet(res, false, "TIMEOUT", "NA");
+        }
+        r->bus_device.has_polled = false;
+        return;
+    }
+    RESS_LOG("CM", "%s accepted by inverter (reg %u)", name, (unsigned)reg);
+
+    uint16_t mode = 0xFFFFU;
+    bool have_mode = false;
+
+    if (action == CM_CTRL_OFF)
+    {
+        /* Power Off must leave normal generation within a few seconds. */
+        for (uint32_t t = 0U; t < GW_VERIFY_WINDOW_MS; t += GW_VERIFY_STEP_MS)
+        {
+            DelayWithWatchdog(GW_VERIFY_STEP_MS);
+            have_mode = ReadWorkMode(slave, &mode);
+            if (have_mode && mode != 1U) break;
+        }
+        if (!have_mode || mode == 1U)
+        {
+            CtrlSet(res, false, "VERIFY", have_mode ? WorkModeText(mode) : "unknown");
+            r->bus_device.has_polled = false;
+            return;
+        }
+    }
+    else
+    {
+        /* Power On / Restart: the inverter needs its own reconnect time, so the
+         * accepted write is the result; report the state seen right after. */
+        DelayWithWatchdog(1000U);
+        have_mode = ReadWorkMode(slave, &mode);
+    }
+
+    CtrlSet(res, true, "OK", have_mode ? WorkModeText(mode) : "unknown");
+    r->bus_device.has_polled = false; /* refresh telemetry on the next loop */
 }

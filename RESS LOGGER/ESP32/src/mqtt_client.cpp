@@ -2,6 +2,7 @@
 #include "config.h"
 #include "ntp_time.h"
 #include "ota_manager.h"
+#include "inv_control.h"
 #include <WiFi.h>
 #include <MQTT.h>
 #include <ArduinoJson.h>
@@ -22,6 +23,96 @@ static bool s_status_publish_suppressed = false;
 static const uint32_t MQTT_RECONNECT_INTERVAL_MS = 15000UL;
 static const uint32_t MQTT_CONNECT_TIMEOUT_MS = 1500UL;
 static const uint32_t MQTT_ACK_TIMEOUT_MS = 5000UL;
+
+static constexpr size_t CMD_ID_CAPACITY = 65;
+static constexpr uint32_t CMD_ACK_TIMEOUT_MS = 10000U;
+static constexpr size_t RECENT_CMD_COUNT = 8;
+
+struct PendingRelayCommand {
+    bool active;
+    char id[CMD_ID_CAPACITY];
+    uint8_t channel;
+    uint8_t state;
+    uint32_t started_ms;
+};
+
+struct RecentRelayCommand {
+    bool valid;
+    char id[CMD_ID_CAPACITY];
+    uint8_t channel;
+    uint8_t state;
+};
+
+static PendingRelayCommand s_pending_relays[4] = {};
+static RecentRelayCommand s_recent_commands[RECENT_CMD_COUNT] = {};
+static size_t s_recent_command_next = 0;
+
+static bool publishCommandAck(const char *id, const char *result, const char *reason,
+                              const char *work_mode = nullptr,
+                              const char *modbus_exc = nullptr) {
+    if (!s_mqtt.connected() || !id || id[0] == '\0') return false;
+
+    JsonDocument doc;
+    doc["v"] = CONTRACT_VERSION;
+    doc["id"] = id;
+    doc["boardId"] = s_cfg.board_id;
+    doc["result"] = result;
+    if (reason) {
+        doc["reason"] = reason;
+    } else {
+        // The web command contract explicitly requires JSON null on success.
+        doc["reason"] = nullptr;
+    }
+    // Optional inverter details (only present for deviceId "inv_gw" commands).
+    if (work_mode) doc["workMode"] = work_mode;
+    if (modbus_exc) doc["modbusException"] = modbus_exc;
+    doc["ts"] = NTPTimeManager::getEpochSeconds();
+
+    char payload[384];
+    size_t len = serializeJson(doc, payload, sizeof(payload));
+    if (len == 0 || len >= sizeof(payload)) {
+        Serial.println("[MQTT-CMD] ACK serialization failed");
+        return false;
+    }
+
+    String ack_topic = String(s_cfg.topic_cmd) + "/ack";
+    bool ok = s_mqtt.publish(ack_topic, payload, false, 1);
+    Serial.printf("[MQTT-CMD] ACK %s to %s: %s\r\n",
+                  ok ? "published" : "failed", ack_topic.c_str(), payload);
+    return ok;
+}
+
+static PendingRelayCommand *findPendingById(const char *id) {
+    for (PendingRelayCommand &pending : s_pending_relays) {
+        if (pending.active && strcmp(pending.id, id) == 0) return &pending;
+    }
+    return nullptr;
+}
+
+static const RecentRelayCommand *findRecentById(const char *id) {
+    for (const RecentRelayCommand &recent : s_recent_commands) {
+        if (recent.valid && strcmp(recent.id, id) == 0) return &recent;
+    }
+    return nullptr;
+}
+
+static void rememberCompletedCommand(const PendingRelayCommand &pending) {
+    RecentRelayCommand &recent = s_recent_commands[s_recent_command_next];
+    recent.valid = true;
+    strlcpy(recent.id, pending.id, sizeof(recent.id));
+    recent.channel = pending.channel;
+    recent.state = pending.state;
+    s_recent_command_next = (s_recent_command_next + 1U) % RECENT_CMD_COUNT;
+}
+
+static bool parseRelayDeviceId(const char *device_id, uint8_t &channel) {
+    if (!device_id || strncmp(device_id, "relay", 5) != 0 || device_id[6] != '\0') {
+        return false;
+    }
+    if (device_id[5] < '1' || device_id[5] > '4') return false;
+    channel = static_cast<uint8_t>(device_id[5] - '0');
+    return true;
+}
 
 static const char *returnCodeText(int rc) {
     switch (rc) {
@@ -94,6 +185,11 @@ static bool addGenericBatches(JsonArray &batch, const TelemetrySnapshot &snap, u
         if (data.size() == 0U) batch.remove(batch.size() - 1U);
     }
     return generic;
+}
+
+bool MQTTManager::publishCommandResult(const char *id, const char *result, const char *reason,
+                                        const char *work_mode, const char *modbus_exc) {
+    return publishCommandAck(id, result, reason, work_mode, modbus_exc);
 }
 
 void MQTTManager::setOnRelayCmd(RelayCmdReceivedCallback cb) {
@@ -276,40 +372,117 @@ void MQTTManager::onMqttMessage(String &topic, String &payload) {
         return;
     }
 
-    // Flexible extraction for relay command
-    uint8_t ch = 0;
-    if (!doc["ch"].isNull()) {
-        ch = doc["ch"].as<uint8_t>();
-    } else if (!doc["channel"].isNull()) {
-        ch = doc["channel"].as<uint8_t>();
-    } else if (!doc["relay"].isNull()) {
-        ch = doc["relay"].as<uint8_t>();
+    // ---- Command contract v3 (see MQTT_RELAY_CONTROL.md) ----
+    const char *id = doc["id"] | "";
+    if (strlen(id) == 0 || strlen(id) >= CMD_ID_CAPACITY) {
+        Serial.println("[MQTT-CMD] Rejected command: missing or oversized id");
+        return; // There is no safe correlation id for an ACK.
     }
 
-    uint8_t state = 0;
-    if (!doc["state"].isNull()) {
-        if (doc["state"].is<bool>()) {
-            state = doc["state"].as<bool>() ? 1 : 0;
-        } else if (doc["state"].is<int>()) {
-            state = (doc["state"].as<int>() > 0) ? 1 : 0;
-        } else if (doc["state"].is<const char *>()) {
-            const char *st_str = doc["state"].as<const char *>();
-            if (strcasecmp(st_str, "on") == 0 || strcmp(st_str, "1") == 0 || strcasecmp(st_str, "true") == 0) {
-                state = 1;
-            } else {
-                state = 0;
-            }
-        }
+    auto reject = [id](const char *reason) {
+        Serial.printf("[MQTT-CMD] Rejected id=%s: %s\r\n", id, reason);
+        publishCommandAck(id, "rejected", reason);
+    };
+
+    if (!doc["v"].is<int>() || doc["v"].as<int>() != CONTRACT_VERSION) {
+        reject("unsupported_version");
+        return;
+    }
+    if (!doc["deviceId"].is<const char *>() ||
+        !doc["cmd"].is<const char *>() ||
+        !doc["val"].is<int>() ||
+        !doc["ts"].is<uint32_t>() ||
+        !doc["exp"].is<uint32_t>()) {
+        reject("invalid_payload");
+        return;
     }
 
-    if (ch >= 1 && ch <= 4) {
-        Serial.printf("[MQTT-RX] Relay command recognized: Ch %u -> %u\r\n", ch, state);
-        if (s_relay_cmd_cb) {
-            s_relay_cmd_cb(ch, state);
-        }
-    } else {
-        Serial.printf("[MQTT-RX] Command ignored or channel %u out of range (1-4)\r\n", ch);
+    const bool is_inverter = strcmp(doc["deviceId"].as<const char *>(), "inv_gw") == 0;
+
+    uint8_t channel = 0;
+    if (!is_inverter && !parseRelayDeviceId(doc["deviceId"].as<const char *>(), channel)) {
+        reject("unknown_device");
+        return;
     }
+    if (strcmp(doc["cmd"].as<const char *>(), "set") != 0) {
+        reject("unsupported_command");
+        return;
+    }
+
+    int requested_state = doc["val"].as<int>();
+    // Relays: 0/1. Inverter (inv_gw): 0 = power off, 1 = power on, 2 = restart.
+    if (requested_state < 0 || requested_state > (is_inverter ? 2 : 1)) {
+        reject("invalid_value");
+        return;
+    }
+
+    uint32_t issued_at = doc["ts"].as<uint32_t>();
+    uint32_t expires_at = doc["exp"].as<uint32_t>();
+    uint32_t now_epoch = NTPTimeManager::getEpochSeconds();
+    if (expires_at < issued_at || now_epoch > expires_at) {
+        reject("expired");
+        return;
+    }
+
+    if (is_inverter) {
+        if (InverterControl::isPendingId(id)) {
+            Serial.printf("[MQTT-CMD] Duplicate pending inverter command ignored: %s\r\n", id);
+            return;
+        }
+        if (InverterControl::republishIfCompleted(id)) {
+            return; // QoS 1 redelivery: same result again, no second inverter action.
+        }
+        const char *why = InverterControl::start(id, (uint8_t)requested_state, "mqtt");
+        if (why) reject(why);
+        return; // The result is published by InverterControl when the STM32 answers.
+    }
+
+    if (findPendingById(id)) {
+        // QoS 1 may redeliver while the original command is still executing.
+        Serial.printf("[MQTT-CMD] Duplicate pending command ignored: %s\r\n", id);
+        return;
+    }
+    if (findRecentById(id)) {
+        // Re-publish the previous successful result without operating the relay again.
+        publishCommandAck(id, "done", nullptr);
+        return;
+    }
+
+    PendingRelayCommand &pending = s_pending_relays[channel - 1U];
+    if (pending.active) {
+        reject("device_busy");
+        return;
+    }
+    if (!s_relay_cmd_cb) {
+        reject("device_unavailable");
+        return;
+    }
+
+    pending.active = true;
+    strlcpy(pending.id, id, sizeof(pending.id));
+    pending.channel = channel;
+    pending.state = static_cast<uint8_t>(requested_state);
+    pending.started_ms = millis();
+
+    Serial.printf("[MQTT-CMD] Executing id=%s: Relay %u -> %u\r\n",
+                  pending.id, pending.channel, pending.state);
+    s_relay_cmd_cb(pending.channel, pending.state);
+}
+
+void MQTTManager::handleRelayAck(uint8_t channel, uint8_t state) {
+    if (channel < 1 || channel > 4) return;
+    PendingRelayCommand &pending = s_pending_relays[channel - 1U];
+    if (!pending.active) return; // Web UI/local relay operation, not an MQTT command.
+
+    if (state != pending.state) {
+        publishCommandAck(pending.id, "failed", "state_mismatch");
+        pending.active = false;
+        return;
+    }
+
+    publishCommandAck(pending.id, "done", nullptr);
+    rememberCompletedCommand(pending);
+    pending.active = false;
 }
 
 void MQTTManager::process() {
@@ -325,6 +498,14 @@ void MQTTManager::process() {
         if (now - s_last_reconnect_attempt >= MQTT_RECONNECT_INTERVAL_MS) {
             s_last_reconnect_attempt = now;
             connect();
+        }
+    }
+
+    uint32_t cmd_now = millis();
+    for (PendingRelayCommand &pending : s_pending_relays) {
+        if (pending.active && cmd_now - pending.started_ms >= CMD_ACK_TIMEOUT_MS) {
+            publishCommandAck(pending.id, "failed", "stm32_timeout");
+            pending.active = false;
         }
     }
 
@@ -365,40 +546,37 @@ bool MQTTManager::publishTelemetry(const TelemetrySnapshot &snap, uint32_t epoch
 
         const GoodWeTelemetry &g = snap.goodwe;
 #define ADD_VAL(flag,key,value) do { if (flag) addInverter(key,value); } while(0)
-    ADD_VAL(g.has_device_serial,"device_serial",g.device_serial);
-    ADD_VAL(g.has_device_type,"device_type",g.device_type);
-    ADD_VAL(g.has_error_code,"error_code",g.error_code);
-    ADD_VAL(g.has_operating_hours,"operating_hours_total",g.operating_hours_total);
-    ADD_VAL(g.has_working_status,"working_status",g.working_status);
-    ADD_VAL(g.has_grid_connection_status,"grid_connection_status",g.grid_connection_status);
-    ADD_VAL(g.has_inverter_temperature,"inverter_temperature",g.inverter_temperature);
-    ADD_VAL(g.has_mppt1_voltage,"mppt1_voltage",g.mppt1_voltage);
-    ADD_VAL(g.has_mppt1_current,"mppt1_current",g.mppt1_current);
-    ADD_VAL(g.has_mppt1_power,"mppt1_power",g.mppt1_power);
-    ADD_VAL(g.has_mppt2_voltage,"mppt2_voltage",g.mppt2_voltage);
-    ADD_VAL(g.has_mppt2_current,"mppt2_current",g.mppt2_current);
-    ADD_VAL(g.has_mppt2_power,"mppt2_power",g.mppt2_power);
-    ADD_VAL(g.has_pv_power_total,"pv_power_total",g.pv_power_total);
-    ADD_VAL(g.has_insulation_resistance,"insulation_resistance",g.insulation_resistance);
-    ADD_VAL(g.has_leakage_current,"leakage_current",g.leakage_current);
-    ADD_VAL(g.has_active_power,"active_power",g.active_power);
-    ADD_VAL(g.has_reactive_power,"reactive_power",g.reactive_power);
-    ADD_VAL(g.has_power_factor,"power_factor",g.power_factor);
-    ADD_VAL(g.has_phase_a_voltage,"phase_a_voltage",g.phase_a_voltage);
-    ADD_VAL(g.has_phase_b_voltage,"phase_b_voltage",g.phase_b_voltage);
-    ADD_VAL(g.has_phase_c_voltage,"phase_c_voltage",g.phase_c_voltage);
-    ADD_VAL(g.has_phase_a_current,"phase_a_current",g.phase_a_current);
-    ADD_VAL(g.has_phase_b_current,"phase_b_current",g.phase_b_current);
-    ADD_VAL(g.has_phase_c_current,"phase_c_current",g.phase_c_current);
-    ADD_VAL(g.has_phase_a_frequency,"phase_a_frequency",g.phase_a_frequency);
-    ADD_VAL(g.has_phase_b_frequency,"phase_b_frequency",g.phase_b_frequency);
-    ADD_VAL(g.has_phase_c_frequency,"phase_c_frequency",g.phase_c_frequency);
-    ADD_VAL(g.has_grid_frequency,"grid_frequency",g.grid_frequency);
-    ADD_VAL(g.has_line_ab_voltage,"line_ab_voltage",g.line_ab_voltage);
-    ADD_VAL(g.has_line_bc_voltage,"line_bc_voltage",g.line_bc_voltage);
-    ADD_VAL(g.has_line_ca_voltage,"line_ca_voltage",g.line_ca_voltage);
-    ADD_VAL(g.has_energy_total,"energy_total",g.energy_total);
-    ADD_VAL(g.has_energy_today,"energy_today",g.energy_today);
+    ADD_VAL(g.has_device_serial,"serial",g.device_serial);
+    ADD_VAL(g.has_device_type,"model",g.device_type);
+    ADD_VAL(g.has_error_code,"err_code",g.error_code);
+    ADD_VAL(g.has_operating_hours,"run_hours",g.operating_hours_total);
+    ADD_VAL(g.has_working_status,"inv_status",g.working_status);
+    ADD_VAL(g.has_grid_connection_status,"grid_status",g.grid_connection_status);
+    ADD_VAL(g.has_inverter_temperature,"t_int",g.inverter_temperature);
+    ADD_VAL(g.has_mppt1_voltage,"mppt1_v",g.mppt1_voltage);
+    ADD_VAL(g.has_mppt1_current,"mppt1_i",g.mppt1_current);
+    ADD_VAL(g.has_mppt1_power,"mppt1_p",g.mppt1_power);
+    ADD_VAL(g.has_mppt2_voltage,"mppt2_v",g.mppt2_voltage);
+    ADD_VAL(g.has_mppt2_current,"mppt2_i",g.mppt2_current);
+    ADD_VAL(g.has_mppt2_power,"mppt2_p",g.mppt2_power);
+    ADD_VAL(g.has_pv_power_total,"pv_p",g.pv_power_total);
+    ADD_VAL(g.has_active_power,"inv_p_out",g.active_power);
+    ADD_VAL(g.has_power_factor,"pf",g.power_factor);
+    ADD_VAL(g.has_phase_a_voltage,"v_a",g.phase_a_voltage);
+    ADD_VAL(g.has_phase_b_voltage,"v_b",g.phase_b_voltage);
+    ADD_VAL(g.has_phase_c_voltage,"v_c",g.phase_c_voltage);
+    ADD_VAL(g.has_phase_a_current,"i_a",g.phase_a_current);
+    ADD_VAL(g.has_phase_b_current,"i_b",g.phase_b_current);
+    ADD_VAL(g.has_phase_c_current,"i_c",g.phase_c_current);
+    ADD_VAL(g.has_phase_a_frequency,"f_a",g.phase_a_frequency);
+    ADD_VAL(g.has_phase_b_frequency,"f_b",g.phase_b_frequency);
+    ADD_VAL(g.has_phase_c_frequency,"f_c",g.phase_c_frequency);
+    ADD_VAL(g.has_grid_frequency,"f",g.grid_frequency);
+    ADD_VAL(g.has_line_ab_voltage,"v_ab",g.line_ab_voltage);
+    ADD_VAL(g.has_line_bc_voltage,"v_bc",g.line_bc_voltage);
+    ADD_VAL(g.has_line_ca_voltage,"v_ca",g.line_ca_voltage);
+    ADD_VAL(g.has_energy_total,"pv_e",g.energy_total);
+    ADD_VAL(g.has_energy_today,"e_today",g.energy_today);
 #undef ADD_VAL
 
         if (inverter_data.size() == 0U) {

@@ -8,10 +8,13 @@
   *                    $REQ,PENDING         request oldest durable unsent row
   *                    $CMD,RELAY,<ch>,<s>  set relay ch(1..4) to s(0/1)
   *                    $CMD,GOODWE,<s>      enable/disable GoodWe acquisition
+  *                    $CMD,INV,<a>         inverter power: 0=off 1=on 2=restart
   *                    $ACK,TELE,<seq>,SUCCESS  MQTT PUBACK received
   *   STM32 -> ESP32:  $DATA,BEGIN|GWID|GWSTATUS|GWDC|GWAC1|GWAC2|GWENERGY|GWHEALTH|RELAY|END,...
   *                    $ACK,PENDING,NONE
   *                    $ACK,RELAY,<ch>,<s>
+  *                    $ACK,INV,<a>,<mode>             mode=standby|on_grid|fault|unknown
+  *                    $ERR,INV,<a>,<reason>,<detail>  reason=INVALID|OFFLINE|EXC|TIMEOUT|VERIFY
   *                    $ERR,<what>,<reason>
   *
   *   RX is interrupt driven (1 byte at a time into a ring buffer), TX is a
@@ -23,6 +26,7 @@
 
 #include "main.h"
 #include "ress_snapshot.h"
+#include "configurable_modbus.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -40,6 +44,8 @@ typedef struct
     /** Apply a relay command; return the resulting state, or -1 if invalid. */
     int  (*on_cmd_relay)(uint8_t channel, uint8_t state);
     void (*on_cmd_goodwe)(bool enabled);
+    /** Blocking inverter power control (0=off, 1=on, 2=restart). */
+    void (*on_cmd_inv)(uint8_t action, CM_CtrlResult_t *res);
     void (*on_ack_tele)(uint32_t seq, bool success);
     /** Apply time synchronization; return true if accepted. */
     bool (*on_cmd_time)(uint16_t year, uint8_t month, uint8_t date,

@@ -11,6 +11,7 @@
 #include "display_status.h"
 #include "gateway_wifi.h"
 #include "ota_manager.h"
+#include "inv_control.h"
 #include "modbus_config.h"
 
 static SystemConfig g_cfg;
@@ -79,6 +80,7 @@ static void onRelayCommand(uint8_t channel, uint8_t state) {
 
 static void onRelayAck(uint8_t channel, uint8_t state) {
     Serial.printf("[MAIN] STM32 confirmed Relay %u is now %u\r\n", channel, state);
+    MQTTManager::handleRelayAck(channel, state);
 }
 
 static void onGoodWeToggle(bool enabled) {
@@ -175,6 +177,7 @@ void setup() {
 
     // 5. Setup background NTP synchronization
     NTPTimeManager::init();
+    InverterControl::init();
     OTAManager::init(g_cfg);
 
     // 6. Setup MQTT
@@ -199,6 +202,7 @@ void loop() {
     WebServerManager::process();
     GatewayWiFi::process();
     MQTTManager::process();
+    InverterControl::process();
     OTAManager::process();
     NTPTimeManager::process();
     DisplayStatus::process();

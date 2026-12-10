@@ -218,6 +218,32 @@ static void HandleFrame(char *line)
                  (unsigned long)rev, reason);
         SendFrame(response);
     }
+    else if (strcmp(tok[0], "CMD") == 0 && nt >= 3U && strcmp(tok[1], "INV") == 0)
+    {
+        CM_CtrlResult_t res;
+        char reply[48];
+        bool value_ok = (tok[2][0] >= '0' && tok[2][0] <= '2' && tok[2][1] == '\0');
+        int action = value_ok ? atoi(tok[2]) : 0;
+
+        if (!value_ok || s_h.on_cmd_inv == NULL)
+        {
+            SendFrame("ERR,INV,0,INVALID,NA");
+            return;
+        }
+
+        HAL_IWDG_Refresh(&hiwdg);
+        s_h.on_cmd_inv((uint8_t)action, &res);
+        HAL_IWDG_Refresh(&hiwdg);
+        if (res.ok)
+        {
+            snprintf(reply, sizeof(reply), "ACK,INV,%d,%s", action, res.detail);
+        }
+        else
+        {
+            snprintf(reply, sizeof(reply), "ERR,INV,%d,%s,%s", action, res.reason, res.detail);
+        }
+        SendFrame(reply);
+    }
     else if (strcmp(tok[0], "REQ") == 0 && nt >= 2U && strcmp(tok[1], "TELE") == 0)
     {
         if (s_h.on_req_tele != NULL)

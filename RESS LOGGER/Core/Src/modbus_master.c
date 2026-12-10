@@ -274,6 +274,80 @@ ModbusStatus_t Modbus_ReadRegisters(uint8_t slave, uint8_t fc, uint16_t start,
     return MB_OK;
 }
 
+ModbusStatus_t Modbus_WriteRegister(uint8_t slave, uint16_t reg, uint16_t value,
+                                    uint8_t *exc_code)
+{
+    uint8_t tx[11];
+    const uint16_t expected = 8U; /* slave, 0x10, addr(2), qty(2), crc(2) */
+
+    if (s_huart == NULL)
+    {
+        return MB_ERR_PARAM;
+    }
+
+    tx[0] = slave;
+    tx[1] = 0x10U;
+    tx[2] = (uint8_t)(reg >> 8);
+    tx[3] = (uint8_t)(reg & 0xFFU);
+    tx[4] = 0x00U;
+    tx[5] = 0x01U; /* one register */
+    tx[6] = 0x02U; /* byte count */
+    tx[7] = (uint8_t)(value >> 8);
+    tx[8] = (uint8_t)(value & 0xFFU);
+    uint16_t crc = Modbus_CRC16(tx, 9);
+    tx[9] = (uint8_t)(crc & 0xFFU);
+    tx[10] = (uint8_t)(crc >> 8);
+
+    uint32_t bits_per_char = (s_format == MB_FMT_8N2 || s_format == MB_FMT_8E1) ? 11U : 10U;
+    uint32_t interframe_ms = (3500UL * bits_per_char + s_baud_rate - 1U) / s_baud_rate;
+    if (interframe_ms < 2U) interframe_ms = 2U;
+    HAL_Delay(interframe_ms);
+    FlushRx();
+
+    if (HAL_UART_Transmit(s_huart, tx, sizeof(tx), 100U) != HAL_OK)
+    {
+        return MB_ERR_UART;
+    }
+
+    uint32_t wire_ms = ((uint32_t)expected * bits_per_char * 1000UL + s_baud_rate - 1U) / s_baud_rate;
+    uint32_t timeout_ms = wire_ms + 200U; /* writes may take the slave longer */
+    if (timeout_ms > 1000U) timeout_ms = 1000U;
+    HAL_StatusTypeDef hs = HAL_UART_Receive(s_huart, s_rx, expected, timeout_ms);
+    HAL_IWDG_Refresh(&hiwdg);
+    uint16_t got = (hs == HAL_OK) ? expected : (uint16_t)(expected - s_huart->RxXferCount);
+
+    if (got >= 5U && s_rx[0] == slave && s_rx[1] == 0x90U)
+    {
+        uint16_t ecrc = Modbus_CRC16(s_rx, 3);
+        if (s_rx[3] == (uint8_t)(ecrc & 0xFFU) && s_rx[4] == (uint8_t)(ecrc >> 8))
+        {
+            if (exc_code != NULL)
+            {
+                *exc_code = s_rx[2];
+            }
+            return MB_ERR_EXCEPTION;
+        }
+    }
+
+    if (hs != HAL_OK)
+    {
+        return (got == 0U) ? MB_ERR_TIMEOUT : MB_ERR_FRAME;
+    }
+
+    uint16_t rcrc = Modbus_CRC16(s_rx, 6);
+    if (s_rx[6] != (uint8_t)(rcrc & 0xFFU) || s_rx[7] != (uint8_t)(rcrc >> 8))
+    {
+        return MB_ERR_CRC;
+    }
+    /* A correct echo repeats slave, FC, register and quantity. */
+    if (s_rx[0] != slave || s_rx[1] != 0x10U || s_rx[2] != tx[2] || s_rx[3] != tx[3] ||
+        s_rx[4] != 0x00U || s_rx[5] != 0x01U)
+    {
+        return MB_ERR_FRAME;
+    }
+    return MB_OK;
+}
+
 static void PollDevice(ModbusDevice_t *dev)
 {
     uint32_t t0 = HAL_GetTick();

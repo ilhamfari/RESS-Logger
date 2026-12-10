@@ -126,6 +126,28 @@ typedef struct
     CM_DeviceSnapshot_t devices[CM_MAX_DEVICES];
 } CM_Snapshot_t;
 
+/* Inverter remote control (MQTT deviceId "inv_gw", val 0=off 1=on 2=restart). */
+#define CM_INV_DEVICE_KEY   "inv_gw"
+#define CM_CTRL_OFF         0U  /* GoodWe reg 289: Power Off */
+#define CM_CTRL_ON          1U  /* GoodWe reg 288: Power On  */
+#define CM_CTRL_RESTART     2U  /* GoodWe reg 290: Restart   */
+
+typedef struct
+{
+    bool ok;
+    /** "OK", "INVALID", "OFFLINE", "EXC", "TIMEOUT", "VERIFY" */
+    char reason[8];
+    /** work mode text (standby/on_grid/fault/unknown) or Modbus exception code */
+    char detail[12];
+} CM_CtrlResult_t;
+
+/**
+  * @brief Blocking inverter control on the configured device whose key is
+  *        CM_INV_DEVICE_KEY: write register 288/289/290, then read the work
+  *        mode (register 564). Runs on the main loop, so polling is paused.
+  */
+void CM_InverterControl(uint8_t action, CM_CtrlResult_t *res);
+
 void CM_Init(void);
 
 /* Staged configuration API used by the ESP32 UART command handler. */

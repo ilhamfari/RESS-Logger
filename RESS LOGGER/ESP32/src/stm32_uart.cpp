@@ -1,4 +1,5 @@
 #include "stm32_uart.h"
+#include "inv_control.h"
 #include "config.h"
 
 static TelemetrySnapshot s_current_snap;
@@ -134,6 +135,12 @@ bool STM32UARTBridge::sendRelayCommand(uint8_t channel, uint8_t state) {
 
 bool STM32UARTBridge::sendGoodWeEnable(bool enabled) {
     return sendFrame(enabled ? "CMD,GOODWE,1" : "CMD,GOODWE,0");
+}
+
+bool STM32UARTBridge::sendInverterCommand(uint8_t action) {
+    char payload[24];
+    snprintf(payload, sizeof(payload), "CMD,INV,%u", (unsigned)action);
+    return sendFrame(payload);
 }
 
 bool STM32UARTBridge::sendModbusConfig(const ModbusSystemConfig &config) {
@@ -417,6 +424,12 @@ void STM32UARTBridge::handleLine(char *line) {
             }
             memset(&s_current_snap, 0, sizeof(s_current_snap));
         }
+    } else if (strcmp(tokens[0], "ACK") == 0 && strcmp(tokens[1], "INV") == 0 && count >= 4) {
+        // ACK,INV,<action>,<work mode>
+        InverterControl::onStm32Result((uint8_t)atoi(tokens[2]), true, "OK", tokens[3]);
+    } else if (strcmp(tokens[0], "ERR") == 0 && strcmp(tokens[1], "INV") == 0 && count >= 5) {
+        // ERR,INV,<action>,<REASON>,<detail>
+        InverterControl::onStm32Result((uint8_t)atoi(tokens[2]), false, tokens[3], tokens[4]);
     } else if ((strcmp(tokens[0], "ACK") == 0 || strcmp(tokens[0], "ERR") == 0) &&
                (strcmp(tokens[1], "CFGBEGIN") == 0 || strcmp(tokens[1], "CFGDEV") == 0 ||
                 strcmp(tokens[1], "CFGPT") == 0 || strcmp(tokens[1], "CFG") == 0)) {
