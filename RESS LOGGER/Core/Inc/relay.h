@@ -1,6 +1,6 @@
 /**
   * @file    relay.h
-  * @brief   Four relay outputs: RELAY1..RELAY4 = PE7..PE10, active HIGH
+  * @brief   Two relay outputs: RELAY1 = PA7 (OUT_0), RELAY2 = PC0 (OUT_1), active HIGH
   *          (pins are configured by CubeMX in gpio.c). All relays start OFF.
   */
 
@@ -23,8 +23,8 @@ bool Relay_Set(uint8_t channel, bool on);
 /** channel 1..4. Reads back the output latch. */
 bool Relay_Get(uint8_t channel);
 
-/* Persistent relay state: last sector of the W25Q16 (sector 511). */
-#define RELAY_FLASH_ADDR    0x1FF000UL
+/* Persistent relay state: last sector of the 1 MB reserved area of the W25Q128 (the log ring starts at 0x100000). */
+#define RELAY_FLASH_ADDR    0x0FF000UL
 #define RELAY_FLASH_MAGIC   0x52454C59UL  /* "RELY" */
 
 typedef struct
@@ -42,7 +42,7 @@ typedef struct
 bool Relay_SaveToFlash(void);
 
 /**
-  * @brief Read the saved states and apply them to PE7..PE10. If the flash
+  * @brief Read the saved states and apply them to PA7/PC0. If the flash
   *        is empty/invalid, all relays are forced OFF. Call after
   *        MX_SPI3_Init() and Relay_Init(). Returns true if a valid saved
   *        state was applied.

@@ -43,7 +43,7 @@ struct RecentRelayCommand {
     uint8_t state;
 };
 
-static PendingRelayCommand s_pending_relays[4] = {};
+static PendingRelayCommand s_pending_relays[2] = {};
 static RecentRelayCommand s_recent_commands[RECENT_CMD_COUNT] = {};
 static size_t s_recent_command_next = 0;
 
@@ -109,7 +109,7 @@ static bool parseRelayDeviceId(const char *device_id, uint8_t &channel) {
     if (!device_id || strncmp(device_id, "relay", 5) != 0 || device_id[6] != '\0') {
         return false;
     }
-    if (device_id[5] < '1' || device_id[5] > '4') return false;
+    if (device_id[5] < '1' || device_id[5] > '2') return false; /* HW v2: two relays */
     channel = static_cast<uint8_t>(device_id[5] - '0');
     return true;
 }
@@ -470,7 +470,7 @@ void MQTTManager::onMqttMessage(String &topic, String &payload) {
 }
 
 void MQTTManager::handleRelayAck(uint8_t channel, uint8_t state) {
-    if (channel < 1 || channel > 4) return;
+    if (channel < 1 || channel > 2) return;
     PendingRelayCommand &pending = s_pending_relays[channel - 1U];
     if (!pending.active) return; // Web UI/local relay operation, not an MQTT command.
 

@@ -9,6 +9,7 @@
 #include "datalogger.h"
 #include "esp_bridge.h"
 #include "configurable_modbus.h"
+#include "health.h"
 #include "i2c.h"
 #include "usart.h"
 #include <string.h>
@@ -341,6 +342,7 @@ void RESS_App_Init(void)
     printf("\r\n");
     RESS_LOG("APP", "==== RESS V logger start, device=%s ====", RESS_DEVICE_ID);
 
+    Health_Init();
     s_last_rtc_tick = HAL_GetTick();
     DS3231_Init(&s_rtc, &hi2c1);
     DS3231_Time_t rtc_time;
@@ -367,6 +369,7 @@ void RESS_App_Init(void)
     else if (s_rtc_available)
     {
         RESS_LOG("TIME", "RTC detected but time invalid; waiting for NTP to initialize it");
+        Health_Report(HC_RTC, 2U, "DS3231 time invalid / oscillator stopped");
     }
     else
     {
@@ -379,8 +382,10 @@ void RESS_App_Init(void)
     CM_Init();
 
     DataLogger_Init();
-    ESP_Bridge_Init(&huart3, &s_handlers);
+    ESP_Bridge_Init(&huart2, &s_handlers);
     s_last_time_req = HAL_GetTick() - 5000U; /* ask for the time right away */
+
+    Health_BootProbe();
 
     RESS_LOG("APP", "ready. Console commands: HELP");
 }

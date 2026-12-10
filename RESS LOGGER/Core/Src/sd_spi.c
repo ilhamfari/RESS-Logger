@@ -1,10 +1,10 @@
 /**
   * @file    sd_spi.c
-  * @brief   SD/SDHC/SDXC block driver over SPI2. See sd_spi.h.
+  * @brief   SD/SDHC/SDXC block driver over SPI3. See sd_spi.h.
   *
   *          Protocol notes:
   *          - Identification phase (CMD0..CMD58) must run at <=400kHz per
-  *            the SD spec, so SPI2 is dropped to its slowest prescaler for
+  *            the SD spec, so SPI3 is dropped to its slowest prescaler for
   *            SD_SPI_Init() and only raised back to the normal (fast)
   *            prescaler once the card reports data-transfer-ready.
   *          - Data-line CRC (CRC16 on 512-byte blocks) is left disabled
@@ -19,6 +19,7 @@
 
 #include "sd_spi.h"
 #include "spi.h"
+#include "spi_bus.h"
 #include "iwdg.h"
 #include <string.h>
 
@@ -54,6 +55,7 @@ static uint8_t  s_ff[SD_SPI_BLOCK_SIZE]; /* all-0xFF scratch TX buffer for clock
 
 static void CS_Low(void)
 {
+    SPIBus_Select(SPIBUS_DEV_SD);
     HAL_GPIO_WritePin(SD_CS_GPIO_Port, SD_CS_Pin, GPIO_PIN_RESET);
 }
 
@@ -65,16 +67,14 @@ static void CS_High(void)
 static uint8_t SPI_TxRx(uint8_t d)
 {
     uint8_t rx = 0xFFU;
-    HAL_SPI_TransmitReceive(&hspi2, &d, &rx, 1, HAL_MAX_DELAY);
+    HAL_SPI_TransmitReceive(&hspi3, &d, &rx, 1, HAL_MAX_DELAY);
     return rx;
 }
 
-/* Must only be called while SPI2 is idle (not mid-transaction). */
+/* Must only be called while SPI3 is idle (not mid-transaction). */
 static void SPI_SetBaud(uint32_t prescaler)
 {
-    __HAL_SPI_DISABLE(&hspi2);
-    hspi2.Instance->CR1 = (hspi2.Instance->CR1 & ~SPI_CR1_BR) | prescaler;
-    __HAL_SPI_ENABLE(&hspi2);
+    SPIBus_SetSdPrescaler(prescaler);
 }
 
 static uint8_t SD_WaitReady(uint32_t timeout_ms)
@@ -164,7 +164,7 @@ static uint8_t SD_ReceiveDataBlock(uint8_t *buff, uint32_t len)
         return 0U;
     }
 
-    HAL_SPI_TransmitReceive(&hspi2, s_ff, buff, (uint16_t)len, HAL_MAX_DELAY);
+    HAL_SPI_TransmitReceive(&hspi3, s_ff, buff, (uint16_t)len, HAL_MAX_DELAY);
 
     /* CRC16 trailer -- read and discard (data-line CRC is left disabled). */
     SPI_TxRx(0xFFU);
@@ -186,7 +186,7 @@ static uint8_t SD_SendDataBlock(const uint8_t *buff, uint8_t token)
 
     if (token != 0xFDU) /* 0xFD = stop-tran token, carries no data */
     {
-        HAL_SPI_Transmit(&hspi2, (uint8_t *)buff, SD_SPI_BLOCK_SIZE, HAL_MAX_DELAY);
+        HAL_SPI_Transmit(&hspi3, (uint8_t *)buff, SD_SPI_BLOCK_SIZE, HAL_MAX_DELAY);
 
         SPI_TxRx(0xFFU); /* dummy CRC16 */
         SPI_TxRx(0xFFU);

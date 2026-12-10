@@ -57,22 +57,29 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
-#define W5500_1_RST_Pin GPIO_PIN_1
+/* HW v2 pin map (schematic "REES Control Only 2") */
+#define W5500_1_RST_Pin GPIO_PIN_5
 #define W5500_1_RST_GPIO_Port GPIOC
-#define SD_CS_Pin GPIO_PIN_0
+#define W5500_1_INT_Pin GPIO_PIN_4
+#define W5500_1_INT_GPIO_Port GPIOC
+#define W5500_1_CS_Pin GPIO_PIN_12
+#define W5500_1_CS_GPIO_Port GPIOB
+#define SD_CS_Pin GPIO_PIN_4
 #define SD_CS_GPIO_Port GPIOA
-#define W5500_1_CS_Pin GPIO_PIN_4
-#define W5500_1_CS_GPIO_Port GPIOA
-#define RELAY1_Pin GPIO_PIN_7
-#define RELAY1_GPIO_Port GPIOE
-#define RELAY2_Pin GPIO_PIN_8
-#define RELAY2_GPIO_Port GPIOE
-#define RELAY3_Pin GPIO_PIN_9
-#define RELAY3_GPIO_Port GPIOE
-#define RELAY4_Pin GPIO_PIN_10
-#define RELAY4_GPIO_Port GPIOE
 #define FLASH_CS_Pin GPIO_PIN_15
 #define FLASH_CS_GPIO_Port GPIOA
+#define RELAY1_Pin GPIO_PIN_7          /* OUT_0, active HIGH */
+#define RELAY1_GPIO_Port GPIOA
+#define RELAY2_Pin GPIO_PIN_0          /* OUT_1, active HIGH */
+#define RELAY2_GPIO_Port GPIOC
+#define DI1_Pin GPIO_PIN_5             /* IN_0, opto output: LOW = input active */
+#define DI1_GPIO_Port GPIOA
+#define DI2_Pin GPIO_PIN_6             /* IN_1 */
+#define DI2_GPIO_Port GPIOA
+#define ADC_ALERT_Pin GPIO_PIN_1       /* ADS1115 ALERT/RDY, open drain */
+#define ADC_ALERT_GPIO_Port GPIOA
+#define ESP_RST_Pin GPIO_PIN_3         /* drives ESP32 EN */
+#define ESP_RST_GPIO_Port GPIOC
 
 /* USER CODE BEGIN Private defines */
 

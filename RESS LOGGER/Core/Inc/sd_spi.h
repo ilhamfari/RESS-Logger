@@ -1,7 +1,7 @@
 /**
   * @file    sd_spi.h
-  * @brief   SD/SDHC/SDXC block driver over SPI2 (SCK=PB10, MISO=PC2,
-  *          MOSI=PC3, CS=PA0/SD_CS). Implements the MMC/SD-over-SPI
+  * @brief   SD/SDHC/SDXC block driver over SPI3 shared bus (SCK=PB3, MISO=PB4,
+  *          MOSI=PB5, CS=PA4/SD_CS). Implements the MMC/SD-over-SPI
   *          command subset needed to back FatFs's "User-defined" disk I/O
   *          driver (FATFS/Target/user_diskio.c) -- card detect/init,
   *          single- and multi-block read/write, and the capacity query
@@ -23,7 +23,7 @@ extern "C" {
 /**
   * @brief Card detect + full init sequence (>=74 dummy clocks, CMD0, CMD8,
   *        ACMD41 polling, CMD58 OCR/CCS check, CMD16 for SDSC). Switches
-  *        SPI2 to a slow clock for the handshake, then to its normal
+  *        SPI3 to a slow clock for the handshake, then to its normal
   *        (fast) clock once the card is in data-transfer state.
   * @retval 1 on success, 0 on failure (no card / init timeout / protocol
   *         error).

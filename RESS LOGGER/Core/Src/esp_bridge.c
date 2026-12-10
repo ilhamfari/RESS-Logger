@@ -2,6 +2,7 @@
 #include "iwdg.h"
 #include "ress_util.h"
 #include "configurable_modbus.h"
+#include "ress_config.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -105,11 +106,11 @@ void ESP_Bridge_Init(UART_HandleTypeDef *huart, const ESP_Handlers_t *handlers)
     s_line_len = 0;
     s_in_frame = false;
 
-    HAL_NVIC_SetPriority(USART3_IRQn, 5, 0);
-    HAL_NVIC_EnableIRQ(USART3_IRQn);
+    HAL_NVIC_SetPriority(USART2_IRQn, 5, 0);
+    HAL_NVIC_EnableIRQ(USART2_IRQn);
     StartRx();
 
-    RESS_LOG("ESP", "init: USART3 baud=%lu 8N1, IT receive, waiting for $REQ/$CMD/$ACK",
+    RESS_LOG("ESP", "init: USART2 baud=%lu 8N1, IT receive, waiting for $REQ/$CMD/$ACK",
              (unsigned long)huart->Init.BaudRate);
 }
 
@@ -265,7 +266,7 @@ static void HandleFrame(char *line)
         int st = atoi(tok[3]);
         bool st_ok = (strcmp(tok[3], "0") == 0) || (strcmp(tok[3], "1") == 0);
 
-        if (ch < 1 || ch > 4 || !st_ok || s_h.on_cmd_relay == NULL)
+        if (ch < 1 || ch > (int)RESS_RELAY_COUNT || !st_ok || s_h.on_cmd_relay == NULL)
         {
             RESS_LOG("ESP", "relay command rejected (ch=%s state=%s)", tok[2], tok[3]);
             SendFrame("ERR,RELAY,INVALID");

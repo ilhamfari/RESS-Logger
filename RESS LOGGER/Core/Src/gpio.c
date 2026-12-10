@@ -52,35 +52,39 @@ void MX_GPIO_Init(void)
   __HAL_RCC_GPIOB_CLK_ENABLE();
   __HAL_RCC_GPIOD_CLK_ENABLE();
 
-  /*Configure GPIO pin Output Level */
+  /* Output levels first: every SPI chip select idles HIGH (one shared bus,
+   * no external pull-ups), relays OFF, ESP32 released from reset. */
+  HAL_GPIO_WritePin(GPIOA, SD_CS_Pin|FLASH_CS_Pin, GPIO_PIN_SET);
+  HAL_GPIO_WritePin(W5500_1_CS_GPIO_Port, W5500_1_CS_Pin, GPIO_PIN_SET);
   HAL_GPIO_WritePin(W5500_1_RST_GPIO_Port, W5500_1_RST_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(RELAY1_GPIO_Port, RELAY1_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(RELAY2_GPIO_Port, RELAY2_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(ESP_RST_GPIO_Port, ESP_RST_Pin, GPIO_PIN_SET);
 
-  /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOA, SD_CS_Pin|W5500_1_CS_Pin|FLASH_CS_Pin, GPIO_PIN_RESET);
-
-  /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOE, RELAY1_Pin|RELAY2_Pin|RELAY3_Pin|RELAY4_Pin, GPIO_PIN_RESET);
-
-  /*Configure GPIO pin : W5500_1_RST_Pin */
-  GPIO_InitStruct.Pin = W5500_1_RST_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(W5500_1_RST_GPIO_Port, &GPIO_InitStruct);
-
-  /*Configure GPIO pins : SD_CS_Pin W5500_1_CS_Pin FLASH_CS_Pin */
-  GPIO_InitStruct.Pin = SD_CS_Pin|W5500_1_CS_Pin|FLASH_CS_Pin;
+  /* Push-pull outputs, port A: SD_CS, FLASH_CS, RELAY1 */
+  GPIO_InitStruct.Pin = SD_CS_Pin|FLASH_CS_Pin|RELAY1_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : RELAY1_Pin RELAY2_Pin RELAY3_Pin RELAY4_Pin */
-  GPIO_InitStruct.Pin = RELAY1_Pin|RELAY2_Pin|RELAY3_Pin|RELAY4_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  /* Push-pull outputs, port B: W5500 CS */
+  GPIO_InitStruct.Pin = W5500_1_CS_Pin;
+  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+  /* Push-pull outputs, port C: W5500 RST, RELAY2, ESP32 reset */
+  GPIO_InitStruct.Pin = W5500_1_RST_Pin|RELAY2_Pin|ESP_RST_Pin;
+  HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
+
+  /* Inputs: the opto outputs and the ADS1115 ALERT line have on-board pull-ups */
+  GPIO_InitStruct.Pin = DI1_Pin|DI2_Pin|ADC_ALERT_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(GPIOE, &GPIO_InitStruct);
+  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
+  GPIO_InitStruct.Pin = W5500_1_INT_Pin;
+  GPIO_InitStruct.Pull = GPIO_PULLUP;
+  HAL_GPIO_Init(W5500_1_INT_GPIO_Port, &GPIO_InitStruct);
 
 }
 

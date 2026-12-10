@@ -1,5 +1,6 @@
 #include "w5500_port.h"
 #include "spi.h"
+#include "spi_bus.h"
 #include <string.h>
 
 static W5500_Ctx_t s_ctx[W5500_COUNT];
@@ -8,6 +9,7 @@ static W5500_Ctx_t *s_current;
 static void W5500_CS_Select(void)
 {
     if (s_current == NULL) return;
+    SPIBus_Select(SPIBUS_DEV_W5500);
     HAL_GPIO_WritePin(s_current->cs_port, s_current->cs_pin, GPIO_PIN_RESET);
 }
 
@@ -53,13 +55,13 @@ static void W5500_SPI_WriteBurst(uint8_t *buf, uint16_t len)
 
 void W5500_Port_Init(void)
 {
-    s_ctx[W5500_LAN].hspi     = &hspi1;
+    s_ctx[W5500_LAN].hspi     = &hspi3;
     s_ctx[W5500_LAN].cs_port  = W5500_1_CS_GPIO_Port;
     s_ctx[W5500_LAN].cs_pin   = W5500_1_CS_Pin;
     s_ctx[W5500_LAN].rst_port = W5500_1_RST_GPIO_Port;
     s_ctx[W5500_LAN].rst_pin  = W5500_1_RST_Pin;
-    s_ctx[W5500_LAN].int_port = NULL;
-    s_ctx[W5500_LAN].int_pin  = 0;
+    s_ctx[W5500_LAN].int_port = W5500_1_INT_GPIO_Port;
+    s_ctx[W5500_LAN].int_pin  = W5500_1_INT_Pin;
 
     /* CS idles high until a transfer selects it. */
     HAL_GPIO_WritePin(s_ctx[W5500_LAN].cs_port, s_ctx[W5500_LAN].cs_pin, GPIO_PIN_SET);

@@ -20,7 +20,7 @@ typedef struct
 } W5500_Ctx_t;
 
 /* Registers HAL SPI/GPIO callbacks with ioLibrary (once) and prepares the
- * per-instance context table. Must run after MX_SPI1_Init() and
+ * per-instance context table. Must run after MX_SPI3_Init() and
  * MX_GPIO_Init(). */
 void W5500_Port_Init(void);
 

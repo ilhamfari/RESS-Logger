@@ -20,13 +20,13 @@
 extern "C" {
 #endif
 
-#define W25Q16_SIZE_BYTES     (2U * 1024U * 1024U)   /* 2MB; set to 16MB for W25Q128 */
+#define W25Q16_SIZE_BYTES     (16UL * 1024UL * 1024UL) /* W25Q128 (file name kept from the old W25Q16 board) */
 #define W25Q16_PAGE_SIZE      256U
 #define W25Q16_SECTOR_SIZE    4096U
 
 #define W25Q16_JEDEC_MANUFACTURER  0xEFU  /* Winbond */
 #define W25Q16_JEDEC_MEMTYPE       0x40U
-#define W25Q16_JEDEC_CAPACITY      0x15U  /* W25Q128 = 0x18 */
+#define W25Q16_JEDEC_CAPACITY      0x18U  /* W25Q128 */
 
 typedef struct
 {

@@ -7,9 +7,9 @@
 #include <string.h>
 
 static GPIO_TypeDef *const s_port[RESS_RELAY_COUNT] =
-    { RELAY1_GPIO_Port, RELAY2_GPIO_Port, RELAY3_GPIO_Port, RELAY4_GPIO_Port };
+    { RELAY1_GPIO_Port, RELAY2_GPIO_Port };
 static const uint16_t s_pin[RESS_RELAY_COUNT] =
-    { RELAY1_Pin, RELAY2_Pin, RELAY3_Pin, RELAY4_Pin };
+    { RELAY1_Pin, RELAY2_Pin };
 
 void Relay_Init(void)
 {
@@ -17,7 +17,7 @@ void Relay_Init(void)
     {
         HAL_GPIO_WritePin(s_port[i], s_pin[i], GPIO_PIN_RESET);
     }
-    RESS_LOG("RELAY", "init: PE7..PE10 all OFF");
+    RESS_LOG("RELAY", "init: PA7 (OUT_0), PC0 (OUT_1) all OFF");
 }
 
 bool Relay_Set(uint8_t channel, bool on)
@@ -56,7 +56,7 @@ uint8_t Relay_GetMask(void)
 }
 
 /* ------------------------------------------------------------------------- */
-/* Persistence in W25Q16 sector 511                                           */
+/* Persistence in the reserved area of the W25Q128 (sector at RELAY_FLASH_ADDR) */
 /* ------------------------------------------------------------------------- */
 
 static W25Q16_Handle_t s_flash;
@@ -140,9 +140,7 @@ bool Relay_RestoreFromFlash(void)
 
     (void)Relay_Set(1, c.r1 != 0U);
     (void)Relay_Set(2, c.r2 != 0U);
-    (void)Relay_Set(3, c.r3 != 0U);
-    (void)Relay_Set(4, c.r4 != 0U);
-    RESS_LOG("RELAY", "restored from flash: r1=%u r2=%u r3=%u r4=%u", c.r1, c.r2, c.r3, c.r4);
+    RESS_LOG("RELAY", "restored from flash: r1=%u r2=%u", c.r1, c.r2);
     return (c.magic == RELAY_FLASH_MAGIC);
 }
 

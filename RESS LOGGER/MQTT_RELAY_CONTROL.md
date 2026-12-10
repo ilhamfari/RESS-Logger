@@ -1,7 +1,7 @@
 # MQTT Relay Control Contract (v3)
 
 This document defines the MQTT topics and JSON payloads used to control the
-four relays on a RESS Logger board.
+two relays on a RESS Logger board (HW v2).
 
 ## MQTT connection
 
@@ -55,13 +55,10 @@ publishing a command.
 
 | `deviceId` | STM32 channel | Output pin |
 |---|---:|---|
-| `relay1` | 1 | PE7 |
-| `relay2` | 2 | PE8 |
-| `relay3` | 3 | PE9 |
-| `relay4` | 4 | PE10 |
+| `relay1` | 1 | PA7 (OUT_0) |
+| `relay2` | 2 | PC0 (OUT_1) |
 
-Device IDs are case-sensitive and must exactly match `relay1`, `relay2`,
-`relay3`, or `relay4`.
+Device IDs are case-sensitive and must exactly match `relay1` or `relay2`.
 
 ## Command payload
 
@@ -85,7 +82,7 @@ Publish this JSON object to the command topic:
 |---|---|---|---|
 | `v` | integer | Yes | Contract version. Must be `3`. |
 | `id` | string | Yes | Unique command UUID, 1–64 characters. |
-| `deviceId` | string | Yes | Target relay: `relay1` through `relay4`. |
+| `deviceId` | string | Yes | Target relay: `relay1` or `relay2`. |
 | `cmd` | string | Yes | Operation. Currently only `set` is supported. |
 | `val` | integer | Yes | Desired relay state: `1` = ON, `0` = OFF. |
 | `ts` | integer | Yes | Command creation time as a UTC Unix timestamp in seconds. |
@@ -148,7 +145,7 @@ Commands accepted by the ESP32 but not confirmed by the STM32 use
 | `done` | `null` | STM32 confirmed the requested relay state. |
 | `rejected` | `unsupported_version` | `v` is missing or is not `3`. |
 | `rejected` | `invalid_payload` | A required field is missing or has the wrong type. |
-| `rejected` | `unknown_device` | `deviceId` is not `relay1`–`relay4`. |
+| `rejected` | `unknown_device` | `deviceId` is not `relay1` or `relay2` (relay3 and relay4 no longer exist). |
 | `rejected` | `unsupported_command` | `cmd` is not `set`. |
 | `rejected` | `invalid_value` | `val` is not integer `0` or `1`. |
 | `rejected` | `expired` | The command expiration is invalid or has passed. |

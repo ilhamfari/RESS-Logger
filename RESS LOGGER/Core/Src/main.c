@@ -98,14 +98,13 @@ int main(void)
   /* Repaired I2C1 bus: RTC is probed once by RESS_App_Init(). A failed probe
    * is non-fatal; runtime then waits for NTP without retrying/blocking. */
   MX_I2C1_Init();
-  MX_SPI1_Init();
   MX_SPI3_Init();
   MX_USART1_UART_Init();
   MX_USART2_UART_Init();
   MX_USART3_UART_Init();
+  MX_USART6_UART_Init();
   MX_IWDG_Init();
   MX_USB_DEVICE_Init();
-  MX_SPI2_Init();
   MX_FATFS_Init();
   /* USER CODE BEGIN 2 */
   W5500_Port_Init();

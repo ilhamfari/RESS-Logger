@@ -216,11 +216,11 @@ void OTG_FS_IRQHandler(void)
 /* USER CODE BEGIN 1 */
 
 /**
-  * @brief USART3 global interrupt (STM32 -> ESP32 telemetry, IT transmit).
+  * @brief USART2 global interrupt (STM32 <-> ESP32 link, IT receive/transmit).
   */
-void USART3_IRQHandler(void)
+void USART2_IRQHandler(void)
 {
-  HAL_UART_IRQHandler(&huart3);
+  HAL_UART_IRQHandler(&huart2);
 }
 
 /* USER CODE END 1 */

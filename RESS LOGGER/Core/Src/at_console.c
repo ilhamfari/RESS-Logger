@@ -13,6 +13,7 @@
 #include "ress_config.h"
 #include "datalogger.h"
 #include "relay.h"
+#include "health.h"
 #include <string.h>
 #include <stdio.h>
 #include <ctype.h>
@@ -218,7 +219,7 @@ static void Report_Time(void)
 
 static void Report_SD(void)
 {
-    printf("\r\n[3] SD CARD STORAGE (SPI2):\r\n");
+    printf("\r\n[3] SD CARD STORAGE (SPI3, shared bus):\r\n");
     HAL_IWDG_Refresh(&hiwdg);
 
     bool mounted = DataLogger_IsMounted();
@@ -234,7 +235,7 @@ static void Report_SD(void)
 
     if (!mounted)
     {
-        printf("  Card Status       : NOT DETECTED (check card, FAT32 format, SPI2 wiring)\r\n");
+        printf("  Card Status       : NOT DETECTED (check card, FAT32 format, SPI3 wiring)\r\n");
         printf("  Total Capacity    : -\r\n");
     }
     else
@@ -260,10 +261,10 @@ static void Report_SDStatus(void)
 
 static void Report_Relays(void)
 {
-    printf("\r\n[6] RELAY OUTPUTS (PE7 - PE10):\r\n");
+    printf("\r\n[6] RELAY OUTPUTS (PA7, PC0):\r\n");
     for (uint8_t ch = 1; ch <= RESS_RELAY_COUNT; ch++)
     {
-        printf("  Relay %u (PE%u)     : %s\r\n", (unsigned)ch, (unsigned)(6U + ch), OnOff(Relay_Get(ch)));
+        printf("  Relay %u (%s)     : %s\r\n", (unsigned)ch, (ch == 1U) ? "PA7" : "PC0", OnOff(Relay_Get(ch)));
     }
 
     uint8_t mask = Relay_GetMask();
@@ -273,20 +274,20 @@ static void Report_Relays(void)
     printf("  Bitmask           : 0x%X\r\n", (unsigned)mask);
     if (st < 0)
     {
-        printf("  W25Q16 Persistent : ERROR (flash read failed)\r\n");
+        printf("  W25Q128 Persistent : ERROR (flash read failed)\r\n");
     }
     else if (st == 0)
     {
-        printf("  W25Q16 Persistent : NO SAVED STATE (Sector 511: 0x%06lX is blank/invalid)\r\n",
+        printf("  W25Q128 Persistent : NO SAVED STATE (0x%06lX is blank/invalid)\r\n",
                (unsigned long)RELAY_FLASH_ADDR);
     }
     else if (saved == mask)
     {
-        printf("  W25Q16 Persistent : SYNCED (Sector 511: 0x%06lX)\r\n", (unsigned long)RELAY_FLASH_ADDR);
+        printf("  W25Q128 Persistent : SYNCED (0x%06lX)\r\n", (unsigned long)RELAY_FLASH_ADDR);
     }
     else
     {
-        printf("  W25Q16 Persistent : OUT OF SYNC (flash mask=0x%X, Sector 511: 0x%06lX)\r\n", (unsigned)saved,
+        printf("  W25Q128 Persistent : OUT OF SYNC (flash mask=0x%X, 0x%06lX)\r\n", (unsigned)saved,
                (unsigned long)RELAY_FLASH_ADDR);
     }
 }
@@ -327,9 +328,10 @@ static void Cmd_Help(void)
     printf("  AT     -- toggle the 1Hz sensor heartbeat print ON/OFF\r\n");
     printf("  CHECK  -- full status report (I2C scan, devices, time, SD, relays)\r\n");
     printf("  INV    -- latest GoodWe inverter values\r\n");
-    printf("  RELAY n s -- set relay n (1..4) to s (0/1)\r\n");
+    printf("  RELAY n s -- set relay n (1..2) to s (0/1)\r\n");
     printf("  LOG    -- write one SD row now\r\n");
     printf("  SETTIME YYYY-MM-DD HH:MM:SS -- set the clock manually (normally from ESP32 NTP)\r\n");
+    printf("  ERR    -- active error codes and history (ERR CLEAR resets them)\r\n");
     printf("  HELP   -- this message\r\n");
 }
 
@@ -363,6 +365,15 @@ static void Dispatch(char *line)
     {
         Cmd_Check();
     }
+    else if (strcmp(line, "ERR") == 0 || strcmp(line, "HEALTH") == 0)
+    {
+        Health_Print();
+    }
+    else if (strcmp(line, "ERR CLEAR") == 0)
+    {
+        Health_Clear();
+        printf("OK\r\n");
+    }
     else if (strcmp(line, "METER") == 0)
     {
         RESS_App_PrintMeter();
@@ -380,7 +391,7 @@ static void Dispatch(char *line)
         }
         else
         {
-            printf("ERROR: usage: RELAY <1..4> <0|1>%s", "\r\n");
+            printf("ERROR: usage: RELAY <1..2> <0|1>%s", "\r\n");
         }
     }
     else if (strcmp(line, "LOG") == 0)

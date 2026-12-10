@@ -33,7 +33,7 @@
 /* RTC read period for timestamps */
 #define RESS_RTC_REFRESH_MS        1000U
 
-/* Number of relay channels (PE7..PE10) */
-#define RESS_RELAY_COUNT           4U
+/* Number of relay channels (PA7, PC0) */
+#define RESS_RELAY_COUNT           2U
 
 #endif /* RESS_CONFIG_H */

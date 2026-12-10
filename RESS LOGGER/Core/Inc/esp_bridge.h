@@ -1,6 +1,6 @@
 /**
   * @file    esp_bridge.h
-  * @brief   STM32 <-> ESP32-S3 link on USART3 (115200 8N1).
+  * @brief   STM32 <-> ESP32-S3 link on USART2 (115200 8N1).
   *          Frames: '$' <payload> '*' <XX> "\r\n", XX = two hex digits,
   *          XOR of every character between '$' and '*'.
   *

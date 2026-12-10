@@ -123,28 +123,18 @@ input:disabled + .slider{opacity:0.5;cursor:not-allowed;}
   <tr><td>Last Telemetry Seq</td><td id='val-seq'>-</td></tr>
 </table>
 
-<h2>Relay Control (STM32 Output Pins PE7 - PE10)</h2>
+<h2>Relay Control (STM32 Output Pins PA7, PC0)</h2>
 <table>
   <tr><th>Channel</th><th>Pin</th><th>Status</th><th>Switch Toggle (iOS Style)</th></tr>
   <tr>
-    <td>Relay 1</td><td>PE7</td>
+    <td>Relay 1</td><td>PA7</td>
     <td><span id='relay-label-1' class='badge-off'>OFF</span></td>
     <td><label class='switch'><input type='checkbox' id='relay-switch-1' onchange='toggleRelay(1, this.checked)'><span class='slider'></span></label></td>
   </tr>
   <tr>
-    <td>Relay 2</td><td>PE8</td>
+    <td>Relay 2</td><td>PC0</td>
     <td><span id='relay-label-2' class='badge-off'>OFF</span></td>
     <td><label class='switch'><input type='checkbox' id='relay-switch-2' onchange='toggleRelay(2, this.checked)'><span class='slider'></span></label></td>
-  </tr>
-  <tr>
-    <td>Relay 3</td><td>PE9</td>
-    <td><span id='relay-label-3' class='badge-off'>OFF</span></td>
-    <td><label class='switch'><input type='checkbox' id='relay-switch-3' onchange='toggleRelay(3, this.checked)'><span class='slider'></span></label></td>
-  </tr>
-  <tr>
-    <td>Relay 4</td><td>PE10</td>
-    <td><span id='relay-label-4' class='badge-off'>OFF</span></td>
-    <td><label class='switch'><input type='checkbox' id='relay-switch-4' onchange='toggleRelay(4, this.checked)'><span class='slider'></span></label></td>
   </tr>
 </table>
 
@@ -242,7 +232,7 @@ function updateDashboard() {
         gwEnableLabel.className = d.sys.goodwe_enabled ? 'badge-on' : 'badge-off';
       }
 
-      for (var i = 1; i <= 4; i++) {
+      for (var i = 1; i <= 2; i++) {
         var rVal = d.relays['r' + i];
         var sw = document.getElementById('relay-switch-' + i);
         var lbl = document.getElementById('relay-label-' + i);
@@ -631,7 +621,7 @@ void WebServerManager::handleRelayToggle() {
     if (s_server.hasArg("ch") && s_server.hasArg("st")) {
         uint8_t ch = (uint8_t)s_server.arg("ch").toInt();
         uint8_t st = (uint8_t)s_server.arg("st").toInt();
-        if (s_relay_cb) {
+        if (s_relay_cb && ch >= 1 && ch <= 2 && st <= 1) {
             s_relay_cb(ch, st);
             ok = true;
         }

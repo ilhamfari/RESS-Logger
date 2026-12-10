@@ -1,4 +1,5 @@
 #include "w25q16.h"
+#include "spi_bus.h"
 
 #define W25Q16_SPI_TIMEOUT_MS      100U
 #define W25Q16_WRITE_CYCLE_MS      5U    /* page program, datasheet tPP max ~3ms */
@@ -16,6 +17,7 @@
 
 static void W25Q16_CS_Low(W25Q16_Handle_t *dev)
 {
+    SPIBus_Select(SPIBUS_DEV_FLASH);
     HAL_GPIO_WritePin(dev->cs_port, dev->cs_pin, GPIO_PIN_RESET);
 }
 
