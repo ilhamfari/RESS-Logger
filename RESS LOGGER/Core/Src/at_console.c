@@ -14,6 +14,8 @@
 #include "datalogger.h"
 #include "relay.h"
 #include "health.h"
+#include "modbus_master.h"
+#include "modbus_core.h"
 #include <string.h>
 #include <stdio.h>
 #include <ctype.h>
@@ -322,6 +324,45 @@ static void Cmd_Check(void)
     printf("\r\n" RULE_THICK);
 }
 
+/* MB <1..3> <hex bytes without CRC>   e.g.  MB 1 11 03 00 6B 00 03 */
+static void Cmd_ModbusRaw(const char *args)
+{
+    char *end = NULL;
+    long ch = strtol(args, &end, 10);
+    if (end == args || ch < 1 || ch > (long)MB_CHANNELS)
+    {
+        printf("ERROR: usage: MB <1..3> <hex bytes without CRC>%s", "\r\n");
+        return;
+    }
+    uint8_t tx[64];
+    int n = MbCore_BuildRawRequest(end, tx, sizeof(tx));
+    if (n < 4)
+    {
+        printf("ERROR: need slave id, function and data as hex (CRC is added automatically)\r\n");
+        return;
+    }
+    printf("TX (%d bytes, CRC added):", n);
+    for (int i = 0; i < n; i++) printf(" %02X", tx[i]);
+    printf("\r\n");
+
+    uint8_t rx[128];
+    uint16_t rn = 0;
+    ModbusStatus_t st = Modbus_RawTransaction((uint8_t)(ch - 1), tx, (uint16_t)n, rx, sizeof(rx), &rn, 500U);
+    if (st != MB_OK)
+    {
+        printf("RX: none (%s)\r\n", Modbus_StatusStr(st));
+        return;
+    }
+    printf("RX (%u bytes):", (unsigned)rn);
+    for (uint16_t i = 0; i < rn; i++) printf(" %02X", rx[i]);
+    printf("\r\n");
+    uint8_t exc = 0;
+    MbCoreStatus_t cs = MbCore_CheckResponse(rx, rn, tx[0], tx[1], &exc, NULL, NULL);
+    printf("frame: %s", MbCore_StatusStr(cs));
+    if (cs == MBC_EXCEPTION) printf(" code %02X", (unsigned)exc);
+    printf("\r\n");
+}
+
 static void Cmd_Help(void)
 {
     printf("Commands:\r\n");
@@ -331,6 +372,8 @@ static void Cmd_Help(void)
     printf("  RELAY n s -- set relay n (1..2) to s (0/1)\r\n");
     printf("  LOG    -- write one SD row now\r\n");
     printf("  SETTIME YYYY-MM-DD HH:MM:SS -- set the clock manually (normally from ESP32 NTP)\r\n");
+    printf("  MB n hex -- raw Modbus request on RS485 channel n (1..3), CRC added automatically\r\n");
+    printf("  MBTEST -- run the built-in Modbus CRC/conversion self-test\r\n");
     printf("  ERR    -- active error codes and history (ERR CLEAR resets them)\r\n");
     printf("  HELP   -- this message\r\n");
 }
@@ -364,6 +407,14 @@ static void Dispatch(char *line)
     else if (strcmp(line, "CHECK") == 0)
     {
         Cmd_Check();
+    }
+    else if (strcmp(line, "MBTEST") == 0)
+    {
+        printf("Modbus core self-test: %s\r\n", MbCore_SelfTest() ? "PASS" : "FAIL");
+    }
+    else if (strncmp(line, "MB ", 3) == 0)
+    {
+        Cmd_ModbusRaw(line + 3);
     }
     else if (strcmp(line, "ERR") == 0 || strcmp(line, "HEALTH") == 0)
     {

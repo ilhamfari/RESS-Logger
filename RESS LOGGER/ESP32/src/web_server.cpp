@@ -863,6 +863,9 @@ void WebServerManager::handleModbusPage() {
         html += "</select><button class='btn btn-primary btn-sm' name='load_slot' value='"+String(slot)+"' type='submit'>Load template</button></label>";
         html += "<label>Display name<input name='"+prefix+"name' maxlength='24' value='"+htmlSafe(d.display_name)+"'></label>";
         html += "<label>Payload device key<input name='"+prefix+"key' maxlength='12' value='"+htmlSafe(d.device_key)+"'></label>";
+        html += "<label>RS485 channel<select name='"+prefix+"chan'>";
+        for(int ch=0;ch<3;ch++) appendOption(html,ch,d.channel,(String("RS485-")+String(ch+1)).c_str());
+        html += "</select></label>";
         html += "<label>Slave ID<input type='number' min='1' max='247' name='"+prefix+"slave' value='"+String(d.slave_id)+"'></label>";
         html += "<label>Baud<select name='"+prefix+"baud'>";
         const uint32_t bauds[]={1200,2400,4800,9600,19200,38400,57600,115200};
@@ -880,7 +883,7 @@ void WebServerManager::handleModbusPage() {
             html += "<td><input class='key' maxlength='12' name='"+pp+"key' value='"+htmlSafe(p.key)+"'></td><td><input class='label' maxlength='24' name='"+pp+"label' value='"+htmlSafe(p.label)+"'></td>";
             html += "<td><select name='"+pp+"fc'>";appendOption(html,3,p.function_code,"03");appendOption(html,4,p.function_code,"04");if(p.function_code==0)appendOption(html,0,0,"Derived");html+="</select></td>";
             html += "<td><input type='number' min='0' max='65535' name='"+pp+"addr' value='"+String(p.address)+"'></td><td><input type='number' min='0' max='64' name='"+pp+"regs' value='"+String(p.register_count)+"'></td>";
-            html += "<td><select name='"+pp+"type'>";for(int x=0;x<9;x++)appendOption(html,x,(int)p.data_type,ModbusConfigManager::dataTypeName((ModbusDataType)x));html+="</select></td>";
+            html += "<td><select name='"+pp+"type'>";for(int x=0;x<(int)ModbusDataType::COUNT;x++)appendOption(html,x,(int)p.data_type,ModbusConfigManager::dataTypeName((ModbusDataType)x));html+="</select></td>";
             html += "<td><input name='"+pp+"scale' value='"+String(p.scale,6)+"'></td><td><input name='"+pp+"offset' value='"+String(p.offset,6)+"'></td><td><input type='number' min='0' max='6' name='"+pp+"dec' value='"+String(p.decimals)+"'></td>";
             html += "<td><input maxlength='8' name='"+pp+"unit' value='"+htmlSafe(p.unit)+"'></td><td><select name='"+pp+"transform'>";for(int x=0;x<8;x++)appendOption(html,x,(int)p.transform,ModbusConfigManager::transformName((ModbusTransform)x));html+="</select></td>";
             html += "<td><input type='number' min='0' max='65535' name='"+pp+"aux' value='"+String(p.auxiliary_address)+"'></td><td><input type='number' min='-1' max='15' name='"+pp+"param' value='"+String(p.transform_parameter)+"'></td>";
@@ -915,7 +918,7 @@ void WebServerManager::handleSaveModbus() {
             strlcpy(d.template_name,s_server.arg(pre+"template").c_str(),sizeof(d.template_name));
             strlcpy(d.display_name,s_server.arg(pre+"name").c_str(),sizeof(d.display_name));
             strlcpy(d.device_key,s_server.arg(pre+"key").c_str(),sizeof(d.device_key));
-            d.slave_id=(uint8_t)s_server.arg(pre+"slave").toInt();d.baud_rate=(uint32_t)s_server.arg(pre+"baud").toInt();
+            d.slave_id=(uint8_t)s_server.arg(pre+"slave").toInt();d.channel=(uint8_t)s_server.arg(pre+"chan").toInt();d.baud_rate=(uint32_t)s_server.arg(pre+"baud").toInt();
             d.serial_format=(uint8_t)s_server.arg(pre+"format").toInt();d.poll_interval_ms=(uint32_t)s_server.arg(pre+"poll").toInt();d.offline_retry_ms=(uint32_t)s_server.arg(pre+"retry").toInt();
             for(uint8_t i=0;i<d.point_count;i++) {
                 auto &p=d.points[i];String pp=pre+"p"+String(i)+"_";p.enabled=s_server.hasArg(pp+"en");p.publish=s_server.hasArg(pp+"pub");

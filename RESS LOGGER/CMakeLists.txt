@@ -62,6 +62,8 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Core/Src/modbus_master.c
     Core/Src/configurable_modbus.c
     Core/Src/health.c
+    Core/Src/modbus_core.c
+    Core/Src/modbus_core_test.c
     Core/Src/spi_bus.c
     Core/Src/power_meter.c
     Core/Src/inverters.c

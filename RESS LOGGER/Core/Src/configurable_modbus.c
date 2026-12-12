@@ -1,5 +1,6 @@
 #include "configurable_modbus.h"
 #include "ress_config.h"
+#include "modbus_core.h"
 #include "iwdg.h"
 #include "ress_util.h"
 #include <math.h>
@@ -37,6 +38,12 @@ static CM_Staging_t s_staging;
 static uint32_t s_revision;
 static bool s_stage_active;
 
+_Static_assert((int)CM_DATA_U16 == (int)MBC_T_U16 && (int)CM_DATA_ASCII == (int)MBC_T_ASCII &&
+               (int)CM_DATA_U32_BADC == (int)MBC_T_U32_BADC && (int)CM_DATA_FLOAT_DCBA == (int)MBC_T_F32_DCBA &&
+               (int)CM_DATA_U8_HI == (int)MBC_T_U8_HI && (int)CM_DATA_U64 == (int)MBC_T_U64 &&
+               (int)CM_DATA_BIT == (int)MBC_T_BIT && (int)CM_DATA_COUNT == (int)MBC_T_COUNT,
+               "CM_DataType_t and MbCoreType_t must stay identical");
+
 static bool PollConfiguredDevice(const ModbusDevice_t *dev);
 
 static bool KeyValid(const char *key)
@@ -54,19 +61,7 @@ static bool KeyValid(const char *key)
 
 static uint8_t NaturalRegisterCount(CM_DataType_t type)
 {
-    switch (type)
-    {
-    case CM_DATA_U16:
-    case CM_DATA_S16:       return 1U;
-    case CM_DATA_U32_BE:
-    case CM_DATA_S32_BE:
-    case CM_DATA_U32_LE:
-    case CM_DATA_S32_LE:
-    case CM_DATA_FLOAT_ABCD:
-    case CM_DATA_FLOAT_CDAB:return 2U;
-    case CM_DATA_ASCII:     return 0U; /* explicitly configured */
-    default:                return 0U;
-    }
+    return MbCore_TypeRegisters((uint8_t)type);
 }
 
 static bool IsDerived(const CM_PointConfig_t *p)
@@ -86,6 +81,7 @@ static bool ValidateDevice(const CM_DeviceConfig_t *d, char *reason, uint16_t ca
     if (!d->enabled) return true;
     if (!KeyValid(d->device_key)) { SetReason(reason, cap, "invalid device key"); return false; }
     if (d->slave_id == 0U || d->slave_id > 247U) { SetReason(reason, cap, "slave id must be 1..247"); return false; }
+    if (d->channel >= MB_CHANNELS) { SetReason(reason, cap, "channel must be 1..3"); return false; }
     if (d->baud_rate < 1200U || d->baud_rate > 115200U) { SetReason(reason, cap, "unsupported baud rate"); return false; }
     if (d->format > MB_FMT_8E1) { SetReason(reason, cap, "invalid serial format"); return false; }
     if (d->poll_interval_ms < 100U) { SetReason(reason, cap, "poll interval below 100 ms"); return false; }
@@ -99,9 +95,13 @@ static bool ValidateDevice(const CM_DeviceConfig_t *d, char *reason, uint16_t ca
         enabled_points++;
         if (p->publish && !KeyValid(p->key)) { SetReason(reason, cap, "invalid point key"); return false; }
         if (p->decimals > 6U) { SetReason(reason, cap, "decimals must be 0..6"); return false; }
-        if (p->transform > CM_TRANSFORM_LARKIN_SIGNED || p->data_type > CM_DATA_ASCII)
+        if (p->transform > CM_TRANSFORM_LARKIN_SIGNED || p->data_type >= CM_DATA_COUNT)
         {
             SetReason(reason, cap, "invalid point type/transform"); return false;
+        }
+        if (p->data_type == CM_DATA_BIT && (p->transform_parameter < 0 || p->transform_parameter > 15))
+        {
+            SetReason(reason, cap, "bit index must be 0..15"); return false;
         }
         if (IsDerived(p))
         {
@@ -219,16 +219,6 @@ static void CompilePlans(CM_RuntimeDevice_t *r)
     } while (changed);
 }
 
-static uint32_t U32BE(const uint8_t *b, uint16_t off)
-{
-    return ((uint32_t)Modbus_U16(b, off) << 16) | Modbus_U16(b, (uint16_t)(off + 1U));
-}
-
-static uint32_t U32LE(const uint8_t *b, uint16_t off)
-{
-    return ((uint32_t)Modbus_U16(b, (uint16_t)(off + 1U)) << 16) | Modbus_U16(b, off);
-}
-
 static bool NumericValue(const CM_PointValue_t *v, float *out)
 {
     if (!v->valid || out == NULL) return false;
@@ -275,26 +265,12 @@ static bool DecodePoint(const CM_PointConfig_t *p, const CM_ReadPlan_t *plan,
         return out->valid;
     }
 
-    uint32_t u = 0U;
-    int32_t s = 0;
-    float numeric = 0.0f;
-    switch (p->data_type)
+    MbCoreNumber_t num;
+    if (!MbCore_Decode((uint8_t)p->data_type, &raw[2U * off], (uint8_t)p->transform_parameter, &num))
     {
-    case CM_DATA_U16: u = Modbus_U16(raw, off); numeric = (float)u; break;
-    case CM_DATA_S16: s = (int16_t)Modbus_U16(raw, off); numeric = (float)s; break;
-    case CM_DATA_U32_BE: u = U32BE(raw, off); numeric = (float)u; break;
-    case CM_DATA_S32_BE: s = (int32_t)U32BE(raw, off); numeric = (float)s; break;
-    case CM_DATA_U32_LE: u = U32LE(raw, off); numeric = (float)u; break;
-    case CM_DATA_S32_LE: s = (int32_t)U32LE(raw, off); numeric = (float)s; break;
-    case CM_DATA_FLOAT_ABCD:
-    case CM_DATA_FLOAT_CDAB:
-    {
-        uint32_t bits = p->data_type == CM_DATA_FLOAT_ABCD ? U32BE(raw, off) : U32LE(raw, off);
-        memcpy(&numeric, &bits, sizeof(numeric));
-        break;
+        return false;
     }
-    default: return false;
-    }
+    float numeric = num.f;
 
     if (p->transform == CM_TRANSFORM_GOODWE_STATUS || p->transform == CM_TRANSFORM_GOODWE_GRID)
     {
@@ -333,24 +309,19 @@ static bool DecodePoint(const CM_PointConfig_t *p, const CM_ReadPlan_t *plan,
          * float first loses integer precision above 16,777,216. */
         if (p->scale == 1.0f && p->offset == 0.0f && p->decimals == 0U)
         {
-            switch (p->data_type)
+            if (num.kind == MBC_NUM_U32)
             {
-            case CM_DATA_U16:
-            case CM_DATA_U32_BE:
-            case CM_DATA_U32_LE:
                 out->type = CM_VALUE_U32;
-                out->value.u32 = u;
+                out->value.u32 = num.u;
                 out->valid = true;
                 return true;
-            case CM_DATA_S16:
-            case CM_DATA_S32_BE:
-            case CM_DATA_S32_LE:
+            }
+            if (num.kind == MBC_NUM_I32)
+            {
                 out->type = CM_VALUE_I32;
-                out->value.i32 = s;
+                out->value.i32 = num.i;
                 out->valid = true;
                 return true;
-            default:
-                break;
             }
         }
         numeric = numeric * p->scale + p->offset;
@@ -513,6 +484,7 @@ bool CM_StageCommit(uint32_t revision, char *reason, uint16_t reason_size)
             r->registered = true;
         }
         r->bus_device.slave_id = r->config.slave_id;
+        r->bus_device.channel = r->config.channel;
         r->bus_device.baud_rate = r->config.baud_rate;
         r->bus_device.dev_type = DEVICE_TYPE_POWER_METER;
         r->bus_device.format = r->config.format;
@@ -665,6 +637,11 @@ void CM_InverterControl(uint8_t action, CM_CtrlResult_t *res)
     }
 
     const uint8_t slave = r->config.slave_id;
+    if (!Modbus_SelectChannel(r->config.channel))
+    {
+        CtrlSet(res, false, "OFFLINE", "NA");
+        return;
+    }
     Modbus_SetLineSettings(r->config.baud_rate, r->config.format);
 
     uint8_t exc = 0U;

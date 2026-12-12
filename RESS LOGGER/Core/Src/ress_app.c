@@ -378,7 +378,10 @@ void RESS_App_Init(void)
 
     Relay_Init();
 
-    Modbus_Init(&huart1);
+    /* RS485-1 = USART3, RS485-2 = USART1, RS485-3 = USART6 */
+    Modbus_InitChannel(0U, &huart3);
+    Modbus_InitChannel(1U, &huart1);
+    Modbus_InitChannel(2U, &huart6);
     CM_Init();
 
     DataLogger_Init();

@@ -20,6 +20,7 @@ extern "C" {
 
 #define MB_MAX_REGS            125U   /* Modbus limit for FC 0x03 */
 #define MB_MAX_DEVICES         4U
+#define MB_CHANNELS            3U     /* RS485-1 (USART3), RS485-2 (USART1), RS485-3 (USART6) */
 #define MB_RESPONSE_TIMEOUT_MS 200U   /* per plan: meter must answer in 200 ms */
 #define MB_INTERFRAME_MS       5U     /* > 3.5 chars at 9600 bps (~4 ms) */
 #define MB_OFFLINE_THRESHOLD   3U     /* consecutive failures before "offline" */
@@ -65,6 +66,7 @@ typedef struct ModbusDevice_s
 {
     const char        *name;
     uint8_t            slave_id;
+    uint8_t            channel;          /* 0..MB_CHANNELS-1 */
     uint32_t           baud_rate;
     ModbusDeviceType_t dev_type;
     ModbusFormat_t     format;
@@ -83,12 +85,17 @@ typedef struct ModbusDevice_s
 
 uint16_t Modbus_CRC16(const uint8_t *data, uint16_t len);
 
-void Modbus_Init(UART_HandleTypeDef *huart);
+/** Attach UART @p huart to RS485 channel @p channel (0..MB_CHANNELS-1). */
+void Modbus_InitChannel(uint8_t channel, UART_HandleTypeDef *huart);
+
+/** Make @p channel the target of the next read/write/format call. Returns false if
+  * the channel number is invalid or has no UART attached. */
+bool Modbus_SelectChannel(uint8_t channel);
 
 /** Register a device in the polling table. Returns false if table full. */
 bool Modbus_RegisterDevice(ModbusDevice_t *dev);
 
-/** Switch USART1 framing (no-op if already set). */
+/** Switch framing of the selected channel (no-op if already set). */
 void Modbus_SetFormat(ModbusFormat_t fmt);
 
 /** Switch baud and framing for the next device (no-op if unchanged). */
@@ -115,6 +122,17 @@ uint16_t Modbus_U16(const uint8_t *data, uint16_t reg_index);
 
 /** Call from the main loop; polls at most one due device per call. */
 void Modbus_Poll(void);
+
+/**
+  * @brief Send an already complete frame (CRC included) on @p channel and collect
+  *        whatever the slave answers. Used by the console MB command; the
+  *        response is NOT validated here (see MbCore_CheckResponse).
+  * @param timeout_ms  wait for the first response byte
+  * @return MB_OK when at least one byte came back, MB_ERR_TIMEOUT when none
+  */
+ModbusStatus_t Modbus_RawTransaction(uint8_t channel, const uint8_t *tx, uint16_t tx_len,
+                                     uint8_t *rx, uint16_t rx_cap, uint16_t *rx_len,
+                                     uint32_t timeout_ms);
 
 const char *Modbus_StatusStr(ModbusStatus_t st);
 

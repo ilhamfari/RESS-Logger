@@ -1,3 +1,17 @@
 {
-  "cmake.sourceDirectory": "D:/STM32_Workspace/RESS-Logger/RESS LOGGER"
+  "cmake.sourceDirectory": "D:/STM32_Workspace/RESS-Logger/RESS LOGGER",
+  "cmake.useCMakePresets": "always",
+  "files.watcherExclude": {
+    "**/build/**": true,
+    "**/.pio/**": true,
+    "**/.cache/**": true
+  },
+  "search.exclude": {
+    "**/build/**": true,
+    "**/.pio/**": true
+  },
+  "files.exclude": {
+    "**/.pio/**": true
+  },
+  "terminal.integrated.scrollback": 1000
 }

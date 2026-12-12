@@ -87,9 +87,31 @@ void GatewayWiFi::process() {
         startAccessPoint();
     }
 
+    // Self-heal: if the AP interface was lost, bring it back immediately.
+    if (s_ap_started && (WiFi.getMode() & WIFI_AP) == 0) {
+        Serial.println("[AP] Interface lost; restoring WIFI_AP_STA");
+        WiFi.mode(WIFI_AP_STA);
+        startAccessPoint();
+    }
+
     // An active scan owns the single radio briefly. The AP remains configured,
     // and station retries resume after the scan completes.
     if (WiFi.scanComplete() == WIFI_SCAN_RUNNING) {
+        return;
+    }
+
+    // While someone is using the configuration AP, do not let background
+    // station attempts hop channels (this drops the AP link and makes the
+    // config page / scan unusable). Resume 5 s after the last client leaves.
+    if (s_state != StationState::CONNECTED && s_ap_started &&
+        WiFi.softAPgetStationNum() > 0) {
+        if (s_state == StationState::CONNECTING) {
+            WiFi.disconnect(false, false);
+            Serial.println("[WIFI] AP client active; station attempts paused");
+        }
+        s_retry_delay_ms = INITIAL_RETRY_MS;
+        s_next_retry_ms = now + LOST_CONNECTION_RETRY_MS;
+        s_state = StationState::RETRY_WAIT;
         return;
     }
 
@@ -150,7 +172,9 @@ bool GatewayWiFi::requestScan() {
     }
 
     WiFi.scanDelete();
-    result = WiFi.scanNetworks(true, true);
+    // 100 ms/channel (default is 300) keeps the AP off-channel for ~1.3 s
+    // instead of ~4 s, so connected clients do not time out.
+    result = WiFi.scanNetworks(true, true, false, 100);
     if (result == WIFI_SCAN_RUNNING || result >= 0) {
         Serial.println("[WIFI] Asynchronous network scan started");
         return true;

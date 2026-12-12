@@ -1,0 +1,38 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Build (Debug)",
+      "type": "process",
+      "command": "cmake",
+      "args": ["--build", "${workspaceFolder}/RESS LOGGER/build/Debug"],
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": "$gcc"
+    },
+    {
+      "label": "Flash (OpenOCD, ST-Link clone)",
+      "type": "process",
+      "command": "openocd",
+      "args": [
+        "-f", "interface/stlink.cfg",
+        "-f", "target/stm32f4x.cfg",
+        "-c", "program {${workspaceFolder}/RESS LOGGER/build/Debug/RESS_LOGGER.elf} verify reset exit"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Build & Flash",
+      "dependsOn": ["Build (Debug)", "Flash (OpenOCD, ST-Link clone)"],
+      "dependsOrder": "sequence",
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "Flash (STM32CubeProgrammer)",
+      "type": "process",
+      "command": "C:/Program Files/STMicroelectronics/STM32Cube/STM32CubeProgrammer/bin/STM32_Programmer_CLI.exe",
+      "args": ["-c", "port=SWD", "mode=NORMAL", "-w", "${workspaceFolder}/RESS LOGGER/build/Debug/RESS_LOGGER.elf", "-v", "-rst"],
+      "problemMatcher": []
+    }
+  ]
+}

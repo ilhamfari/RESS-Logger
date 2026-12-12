@@ -27,17 +27,34 @@ extern "C" {
 #define CM_DEVICE_KEY_LENGTH    13U
 #define CM_TEXT_LENGTH          33U
 
+/* Numbers 0..8 are stored/sent by the ESP32 and must not change. The values
+ * equal MbCoreType_t in modbus_core.h (checked with _Static_assert). */
 typedef enum
 {
     CM_DATA_U16 = 0,
     CM_DATA_S16,
-    CM_DATA_U32_BE,
+    CM_DATA_U32_BE,        /* ABCD */
     CM_DATA_S32_BE,
-    CM_DATA_U32_LE,
+    CM_DATA_U32_LE,        /* CDAB (word swapped) */
     CM_DATA_S32_LE,
     CM_DATA_FLOAT_ABCD,
     CM_DATA_FLOAT_CDAB,
-    CM_DATA_ASCII
+    CM_DATA_ASCII,
+    CM_DATA_U32_BADC,
+    CM_DATA_S32_BADC,
+    CM_DATA_U32_DCBA,
+    CM_DATA_S32_DCBA,
+    CM_DATA_FLOAT_BADC,
+    CM_DATA_FLOAT_DCBA,
+    CM_DATA_U8_HI,
+    CM_DATA_U8_LO,
+    CM_DATA_S8_HI,
+    CM_DATA_S8_LO,
+    CM_DATA_U64,           /* 4 registers, published as float */
+    CM_DATA_S64,
+    CM_DATA_F64,
+    CM_DATA_BIT,           /* bit index in transform_parameter (0..15) */
+    CM_DATA_COUNT
 } CM_DataType_t;
 
 typedef enum
@@ -86,6 +103,7 @@ typedef struct
     bool enabled;
     char device_key[CM_DEVICE_KEY_LENGTH];
     uint8_t slave_id;
+    uint8_t channel;             /* 0..2 = RS485-1..3 */
     uint32_t baud_rate;
     ModbusFormat_t format;
     uint32_t poll_interval_ms;

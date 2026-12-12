@@ -150,11 +150,11 @@ bool STM32UARTBridge::sendModbusConfig(const ModbusSystemConfig &config) {
 
     for (uint8_t slot = 0; slot < MODBUS_DEVICE_SLOTS; ++slot) {
         const ModbusDeviceConfig &d = config.devices[slot];
-        snprintf(payload, sizeof(payload), "CMD,CFGDEV,%lu,%u,%u,%s,%u,%lu,%u,%lu,%lu,%u",
+        snprintf(payload, sizeof(payload), "CMD,CFGDEV,%lu,%u,%u,%s,%u,%lu,%u,%lu,%lu,%u,%u",
                  (unsigned long)config.revision, (unsigned)slot, d.enabled ? 1U : 0U,
                  d.device_key, (unsigned)d.slave_id, (unsigned long)d.baud_rate,
                  (unsigned)d.serial_format, (unsigned long)d.poll_interval_ms,
-                 (unsigned long)d.offline_retry_ms, (unsigned)d.point_count);
+                 (unsigned long)d.offline_retry_ms, (unsigned)d.point_count, (unsigned)d.channel);
         if (!sendConfigFrameAndWait(payload, "CFGDEV")) return false;
 
         for (uint8_t i = 0; i < d.point_count; ++i) {

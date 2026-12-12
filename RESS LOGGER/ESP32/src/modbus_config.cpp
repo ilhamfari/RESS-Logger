@@ -3,7 +3,7 @@
 
 namespace {
 constexpr uint32_t STORAGE_MAGIC = 0x4D424332UL; // MBC2
-constexpr uint16_t STORAGE_VERSION = 1;
+constexpr uint16_t STORAGE_VERSION = 2;   // 2: device channel + more data types
 
 struct StoredConfig {
     uint32_t magic;
@@ -250,6 +250,7 @@ bool ModbusConfigManager::validate(const ModbusSystemConfig &cfg, String &reason
         enabledDevices++;
         if (!keyValid(d.device_key)) { reason="invalid device key in slot "+String(s+1); return false; }
         if (d.slave_id<1||d.slave_id>247) { reason="slave ID must be 1..247"; return false; }
+        if (d.channel>2) { reason="RS485 channel must be 1..3"; return false; }
         if (d.baud_rate<1200||d.baud_rate>115200||d.serial_format>2) { reason="invalid serial settings"; return false; }
         if (d.poll_interval_ms<100||d.point_count==0||d.point_count>MODBUS_MAX_POINTS) { reason="invalid interval or point count"; return false; }
         uint8_t enabledPoints=0;
@@ -257,20 +258,28 @@ bool ModbusConfigManager::validate(const ModbusSystemConfig &cfg, String &reason
             const auto &p=d.points[i]; if(!p.enabled) continue;
             enabledPoints++;
             if(p.publish&&!keyValid(p.key)){reason="invalid metric key in slot "+String(s+1);return false;}
-            if(static_cast<uint8_t>(p.data_type)>static_cast<uint8_t>(ModbusDataType::ASCII)||
+            if(static_cast<uint8_t>(p.data_type)>=static_cast<uint8_t>(ModbusDataType::COUNT)||
                static_cast<uint8_t>(p.transform)>static_cast<uint8_t>(ModbusTransform::LARKIN_SIGNED)){
                 reason="invalid data type or transform";return false;
             }
             if(p.decimals>6){reason="decimals must be 0..6";return false;}
+            if(p.data_type==ModbusDataType::BIT&&(p.transform_parameter<0||p.transform_parameter>15)){reason="bit index (param) must be 0..15";return false;}
             bool derived=p.transform==ModbusTransform::MULTIPLY||p.transform==ModbusTransform::ADD||p.transform==ModbusTransform::AVERAGE3;
             if(!derived&&(p.function_code!=3&&p.function_code!=4)){reason="only function 03/04 is allowed";return false;}
             if(!derived&&(p.register_count==0||p.register_count>64)){reason="register count must be 1..64";return false;}
             uint8_t natural=0;
             switch(p.data_type){
-            case ModbusDataType::U16: case ModbusDataType::S16: natural=1; break;
+            case ModbusDataType::U16: case ModbusDataType::S16:
+            case ModbusDataType::U8_HI: case ModbusDataType::U8_LO:
+            case ModbusDataType::S8_HI: case ModbusDataType::S8_LO:
+            case ModbusDataType::BIT: natural=1; break;
             case ModbusDataType::U32_BE: case ModbusDataType::S32_BE:
             case ModbusDataType::U32_LE: case ModbusDataType::S32_LE:
-            case ModbusDataType::FLOAT_ABCD: case ModbusDataType::FLOAT_CDAB: natural=2; break;
+            case ModbusDataType::FLOAT_ABCD: case ModbusDataType::FLOAT_CDAB:
+            case ModbusDataType::U32_BADC: case ModbusDataType::S32_BADC:
+            case ModbusDataType::U32_DCBA: case ModbusDataType::S32_DCBA:
+            case ModbusDataType::FLOAT_BADC: case ModbusDataType::FLOAT_DCBA: natural=2; break;
+            case ModbusDataType::U64: case ModbusDataType::S64: case ModbusDataType::F64: natural=4; break;
             default: break;
             }
             if(!derived&&natural!=0&&p.register_count!=natural){reason="register count does not match data type";return false;}
@@ -289,8 +298,10 @@ bool ModbusConfigManager::validate(const ModbusSystemConfig &cfg, String &reason
 }
 
 const char *ModbusConfigManager::dataTypeName(ModbusDataType t) {
-    static const char *n[]={"U16","S16","U32 BE","S32 BE","U32 LE","S32 LE","Float ABCD","Float CDAB","ASCII"};
-    return static_cast<uint8_t>(t)<9?n[static_cast<uint8_t>(t)]:"?";
+    static const char *n[]={"U16","S16","U32 ABCD","S32 ABCD","U32 CDAB","S32 CDAB","Float ABCD","Float CDAB","ASCII",
+        "U32 BADC","S32 BADC","U32 DCBA","S32 DCBA","Float BADC","Float DCBA",
+        "U8 high byte","U8 low byte","S8 high byte","S8 low byte","U64","S64","Float64","Bit (param)"};
+    return static_cast<uint8_t>(t)<static_cast<uint8_t>(ModbusDataType::COUNT)?n[static_cast<uint8_t>(t)]:"?";
 }
 
 const char *ModbusConfigManager::transformName(ModbusTransform t) {

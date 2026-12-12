@@ -2,6 +2,8 @@
 #include "iwdg.h"
 #include "ress_util.h"
 #include "ress_config.h"
+#include "modbus_core.h"
+#include "health.h"
 #include <string.h>
 
 /* Set to 1 to dump every TX/RX frame as hex on the serial monitor. */
@@ -9,14 +11,26 @@
 #define MB_DEBUG_HEX 0
 #endif
 
-static UART_HandleTypeDef *s_huart;
+typedef struct
+{
+    UART_HandleTypeDef *huart;
+    ModbusFormat_t      format;
+    uint32_t            baud_rate;
+    uint8_t             rx[5U + 2U * MB_MAX_REGS];
+} ModbusChannel_t;
+
+static ModbusChannel_t     s_ch[MB_CHANNELS];
+static uint8_t             s_cur;              /* channel used by the calls below */
 static ModbusDevice_t     *s_devices[MB_MAX_DEVICES];
 static uint8_t             s_device_count;
 static uint8_t             s_poll_cursor;
 
-static uint8_t s_rx[5U + 2U * MB_MAX_REGS];
-static ModbusFormat_t s_format = MB_FMT_8E1;
-static uint32_t s_baud_rate = RESS_MODBUS_BAUD;
+/* The transaction code below works on "the selected channel". These names keep
+ * it readable; Modbus_SelectChannel() changes what they refer to. */
+#define s_huart     (s_ch[s_cur].huart)
+#define s_format    (s_ch[s_cur].format)
+#define s_baud_rate (s_ch[s_cur].baud_rate)
+#define s_rx        (s_ch[s_cur].rx)
 
 static const char *FormatStr(ModbusFormat_t fmt)
 {
@@ -31,24 +45,7 @@ static const char *FormatStr(ModbusFormat_t fmt)
 
 uint16_t Modbus_CRC16(const uint8_t *data, uint16_t len)
 {
-    uint16_t crc = 0xFFFFU;
-
-    for (uint16_t i = 0; i < len; i++)
-    {
-        crc ^= data[i];
-        for (uint8_t b = 0; b < 8U; b++)
-        {
-            if ((crc & 0x0001U) != 0U)
-            {
-                crc = (uint16_t)((crc >> 1) ^ 0xA001U);
-            }
-            else
-            {
-                crc >>= 1;
-            }
-        }
-    }
-    return crc;
+    return MbCore_Crc16(data, len);
 }
 
 const char *Modbus_StatusStr(ModbusStatus_t st)
@@ -138,28 +135,41 @@ void Modbus_SetFormat(ModbusFormat_t fmt)
     Modbus_SetLineSettings(s_baud_rate, fmt);
 }
 
-void Modbus_Init(UART_HandleTypeDef *huart)
+void Modbus_InitChannel(uint8_t channel, UART_HandleTypeDef *huart)
 {
-    s_huart = huart;
+    if (channel >= MB_CHANNELS || huart == NULL)
+    {
+        return;
+    }
+    ModbusChannel_t *c = &s_ch[channel];
+    c->huart = huart;
     if (huart->Init.Parity == UART_PARITY_EVEN)
     {
-        s_format = MB_FMT_8E1;
+        c->format = MB_FMT_8E1;
     }
     else
     {
-        s_format = (huart->Init.StopBits == UART_STOPBITS_2) ? MB_FMT_8N2 : MB_FMT_8N1;
+        c->format = (huart->Init.StopBits == UART_STOPBITS_2) ? MB_FMT_8N2 : MB_FMT_8N1;
     }
-    s_device_count = 0;
-    s_poll_cursor = 0;
-    s_baud_rate = huart->Init.BaudRate;
-    RESS_LOG("MODBUS", "init: USART1 baud=%lu, %s, timeout=%u ms",
-             (unsigned long)huart->Init.BaudRate, FormatStr(s_format),
+    c->baud_rate = huart->Init.BaudRate;
+    RESS_LOG("MODBUS", "channel %u: baud=%lu, %s, timeout=%u ms", (unsigned)(channel + 1U),
+             (unsigned long)huart->Init.BaudRate, FormatStr(c->format),
              (unsigned)MB_RESPONSE_TIMEOUT_MS);
+}
+
+bool Modbus_SelectChannel(uint8_t channel)
+{
+    if (channel >= MB_CHANNELS || s_ch[channel].huart == NULL)
+    {
+        return false;
+    }
+    s_cur = channel;
+    return true;
 }
 
 bool Modbus_RegisterDevice(ModbusDevice_t *dev)
 {
-    if (dev == NULL || s_device_count >= MB_MAX_DEVICES)
+    if (dev == NULL || s_device_count >= MB_MAX_DEVICES || dev->channel >= MB_CHANNELS)
     {
         RESS_LOG("MODBUS", "register FAILED (table full or NULL)");
         return false;
@@ -173,8 +183,8 @@ bool Modbus_RegisterDevice(ModbusDevice_t *dev)
     s_devices[s_device_count++] = dev;
 
     if (dev->baud_rate == 0U) dev->baud_rate = RESS_MODBUS_BAUD;
-    RESS_LOG("MODBUS", "registered '%s' slave=0x%02X %lu %s every %lu ms", dev->name,
-             dev->slave_id, (unsigned long)dev->baud_rate, FormatStr(dev->format),
+    RESS_LOG("MODBUS", "registered '%s' ch=%u slave=0x%02X %lu %s every %lu ms", dev->name,
+             (unsigned)(dev->channel + 1U), dev->slave_id, (unsigned long)dev->baud_rate, FormatStr(dev->format),
              (unsigned long)dev->poll_interval_ms);
     return true;
 }
@@ -348,12 +358,64 @@ ModbusStatus_t Modbus_WriteRegister(uint8_t slave, uint16_t reg, uint16_t value,
     return MB_OK;
 }
 
+ModbusStatus_t Modbus_RawTransaction(uint8_t channel, const uint8_t *tx, uint16_t tx_len,
+                                     uint8_t *rx, uint16_t rx_cap, uint16_t *rx_len,
+                                     uint32_t timeout_ms)
+{
+    if (rx_len != NULL)
+    {
+        *rx_len = 0U;
+    }
+    if (tx == NULL || rx == NULL || rx_len == NULL || tx_len == 0U || rx_cap == 0U ||
+        !Modbus_SelectChannel(channel))
+    {
+        return MB_ERR_PARAM;
+    }
+
+    uint32_t bits_per_char = (s_format == MB_FMT_8N2 || s_format == MB_FMT_8E1) ? 11U : 10U;
+    uint32_t interframe_ms = (3500UL * bits_per_char + s_baud_rate - 1U) / s_baud_rate;
+    if (interframe_ms < 2U) interframe_ms = 2U;
+    /* a response ends when no further byte arrives within this gap */
+    uint32_t gap_ms = interframe_ms * 3U + 5U;
+
+    HAL_Delay(interframe_ms);
+    FlushRx();
+    if (HAL_UART_Transmit(s_huart, (uint8_t *)tx, tx_len, 200U) != HAL_OK)
+    {
+        return MB_ERR_UART;
+    }
+
+    uint16_t n = 0U;
+    uint32_t wait = timeout_ms;
+    while (n < rx_cap)
+    {
+        uint8_t b;
+        HAL_IWDG_Refresh(&hiwdg);
+        if (HAL_UART_Receive(s_huart, &b, 1U, wait) != HAL_OK)
+        {
+            break;
+        }
+        rx[n++] = b;
+        wait = gap_ms;
+    }
+    *rx_len = n;
+    return (n > 0U) ? MB_OK : MB_ERR_TIMEOUT;
+}
+
 static void PollDevice(ModbusDevice_t *dev)
 {
     uint32_t t0 = HAL_GetTick();
 
-    Modbus_SetLineSettings(dev->baud_rate, dev->format);
-    bool ok = (dev->poll != NULL) ? dev->poll(dev) : false;
+    bool ok = false;
+    if (Modbus_SelectChannel(dev->channel))
+    {
+        Modbus_SetLineSettings(dev->baud_rate, dev->format);
+        ok = (dev->poll != NULL) ? dev->poll(dev) : false;
+    }
+    else
+    {
+        RESS_LOG("MODBUS", "%s: channel %u has no UART", dev->name, (unsigned)(dev->channel + 1U));
+    }
     uint32_t dt = HAL_GetTick() - t0;
 
     if (ok)
@@ -363,6 +425,7 @@ static void PollDevice(ModbusDevice_t *dev)
         if (!dev->is_online)
         {
             RESS_LOG("MODBUS", "%s: now ONLINE (%lu ms)", dev->name, (unsigned long)dt);
+            Health_Ok((HealthComp_t)(HC_MB1 + dev->channel));
         }
         dev->is_online = true;
     }
@@ -379,6 +442,7 @@ static void PollDevice(ModbusDevice_t *dev)
         {
             dev->is_online = false;
             RESS_LOG("MODBUS", "%s: now OFFLINE", dev->name);
+            Health_Report((HealthComp_t)(HC_MB1 + dev->channel), 4U, dev->name);
         }
     }
 }

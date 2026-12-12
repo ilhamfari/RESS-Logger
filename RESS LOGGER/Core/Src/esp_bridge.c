@@ -169,7 +169,7 @@ static void HandleFrame(char *line)
         uint32_t rev = (uint32_t)strtoul(tok[2], NULL, 10);
         SendFrame(CM_StageBegin(rev) ? "ACK,CFGBEGIN" : "ERR,CFGBEGIN");
     }
-    else if (strcmp(tok[0], "CMD") == 0 && nt >= 12U && strcmp(tok[1], "CFGDEV") == 0)
+    else if (strcmp(tok[0], "CMD") == 0 && nt >= 13U && strcmp(tok[1], "CFGDEV") == 0)
     {
         uint32_t rev = (uint32_t)strtoul(tok[2], NULL, 10);
         uint8_t slot = (uint8_t)strtoul(tok[3], NULL, 10);
@@ -178,6 +178,7 @@ static void HandleFrame(char *line)
         d.enabled = atoi(tok[4]) != 0;
         snprintf(d.device_key, sizeof(d.device_key), "%s", tok[5]);
         d.slave_id = (uint8_t)strtoul(tok[6], NULL, 10);
+        d.channel = (uint8_t)strtoul(tok[12], NULL, 10);
         d.baud_rate = (uint32_t)strtoul(tok[7], NULL, 10);
         d.format = (ModbusFormat_t)strtoul(tok[8], NULL, 10);
         d.poll_interval_ms = (uint32_t)strtoul(tok[9], NULL, 10);

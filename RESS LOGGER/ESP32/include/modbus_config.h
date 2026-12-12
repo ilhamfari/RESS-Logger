@@ -9,7 +9,11 @@ constexpr size_t MODBUS_LABEL_LENGTH = 25;
 constexpr size_t MODBUS_UNIT_LENGTH = 9;
 
 enum class ModbusDataType : uint8_t {
-    U16 = 0, S16, U32_BE, S32_BE, U32_LE, S32_LE, FLOAT_ABCD, FLOAT_CDAB, ASCII
+    // 0..8 are stored and sent as numbers: do not reorder. Names match the STM32 CM_DataType_t.
+    U16 = 0, S16, U32_BE, S32_BE, U32_LE, S32_LE, FLOAT_ABCD, FLOAT_CDAB, ASCII,
+    U32_BADC, S32_BADC, U32_DCBA, S32_DCBA, FLOAT_BADC, FLOAT_DCBA,
+    U8_HI, U8_LO, S8_HI, S8_LO, U64, S64, F64, BIT,   // BIT: bit index in 'param' (0..15)
+    COUNT
 };
 
 enum class ModbusTransform : uint8_t {
@@ -50,6 +54,7 @@ struct ModbusDeviceConfig {
     char display_name[25];
     char device_key[MODBUS_KEY_LENGTH];
     uint8_t slave_id;
+    uint8_t channel;             // 0..2 = RS485-1..3
     uint32_t baud_rate;
     uint8_t serial_format;       // 0=8N1, 1=8N2, 2=8E1
     uint32_t poll_interval_ms;
