@@ -33,6 +33,9 @@ uint32_t DataLogger_GetRowsSent(void);
 uint8_t  DataLogger_GetPendingCount(void);
 bool     DataLogger_IsMounted(void);
 
+/** Probe the card now, (re)mounting if needed. Reports/clears the SD health error itself. */
+bool     DataLogger_CheckCard(void);
+
 /** FAT timestamp for get_fattime(); 0 until an RTC time has been seen. */
 uint32_t DataLogger_GetFatTime(void);
 void     DataLogger_UpdateFatTime(const DS3231_Time_t *now);

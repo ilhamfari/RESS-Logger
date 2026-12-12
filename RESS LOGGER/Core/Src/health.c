@@ -192,7 +192,7 @@ void Health_BootProbe(void)
         {
             if (((uint16_t)a << 1) != AT24C256_ADDR && I2cAck((uint16_t)(a << 1)))
             {
-                snprintf(msg, sizeof(msg), "24C256 found at 0x%02X, expect 0x%02X", (unsigned)a,
+                snprintf(msg, sizeof(msg), "24C256 at 0x%02X, expect 0x%02X", (unsigned)a,
                          (unsigned)(AT24C256_ADDR >> 1));
                 break;
             }
@@ -228,15 +228,8 @@ void Health_BootProbe(void)
         }
     }
 
-    /* SD card (mounted by DataLogger_Init) */
-    if (DataLogger_IsMounted())
-    {
-        Health_Ok(HC_SD);
-    }
-    else
-    {
-        Health_Report(HC_SD, 1U, "SD not mounted (card/format)");
-    }
+    /* SD card: DataLogger_CheckCard() reports E0401/E0402 or clears HC_SD itself */
+    (void)DataLogger_CheckCard();
 
     /* W5500 version register */
     W5500_Select(W5500_LAN);

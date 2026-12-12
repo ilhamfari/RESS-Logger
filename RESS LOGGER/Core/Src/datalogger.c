@@ -1,6 +1,7 @@
 #include "datalogger.h"
 #include "fatfs.h"
 #include "iwdg.h"
+#include "health.h"
 #include "sd_spi.h"
 #include "ress_util.h"
 #include <stdio.h>
@@ -62,6 +63,8 @@ void DataLogger_UpdateFatTime(const DS3231_Time_t *t)
 
 uint32_t DataLogger_GetFatTime(void) { return s_fattime; }
 
+static void InvalidateMount(void);
+
 static bool EnsureMounted(void)
 {
     if (s_mounted) return true;
@@ -70,14 +73,36 @@ static bool EnsureMounted(void)
     s_mount_tried = true;
     s_last_mount_try = now;
     HAL_IWDG_Refresh(&hiwdg);
-    if (!SD_SPI_Init() || f_mount(&USERFatFS, USERPath, 1) != FR_OK)
+    if (!SD_SPI_Init())
     {
         RESS_LOG("LOGGER", "SD mount failed; retry later");
+        Health_Report(HC_SD, 1U, "SD no answer (card/wiring)");
+        return false;
+    }
+    if (f_mount(&USERFatFS, USERPath, 1) != FR_OK)
+    {
+        RESS_LOG("LOGGER", "SD mount failed; retry later");
+        Health_Report(HC_SD, 2U, "SD mount failed, need FAT32");
         return false;
     }
     s_mounted = true;
+    Health_Ok(HC_SD);
     RESS_LOG("LOGGER", "SD mounted");
     return true;
+}
+
+bool DataLogger_CheckCard(void)
+{
+    static uint8_t sector[SD_SPI_BLOCK_SIZE];
+
+    HAL_IWDG_Refresh(&hiwdg);
+    /* "Mounted" is only a flag: read a sector to see the card is still there. */
+    if (s_mounted && !SD_SPI_ReadBlocks(sector, 0U, 1U))
+    {
+        InvalidateMount();
+    }
+    s_mount_tried = false; /* asked explicitly: skip the retry delay */
+    return EnsureMounted();
 }
 
 static void InvalidateMount(void)

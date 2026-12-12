@@ -222,18 +222,7 @@ static void Report_Time(void)
 static void Report_SD(void)
 {
     printf("\r\n[3] SD CARD STORAGE (SPI3, shared bus):\r\n");
-    HAL_IWDG_Refresh(&hiwdg);
-
-    bool mounted = DataLogger_IsMounted();
-    if (!mounted)
-    {
-        /* Not mounted by the logger yet: try now so the report is meaningful. */
-        if (SD_SPI_Init())
-        {
-            HAL_IWDG_Refresh(&hiwdg);
-            mounted = (f_mount(&USERFatFS, USERPath, 1) == FR_OK);
-        }
-    }
+    bool mounted = DataLogger_CheckCard();
 
     if (!mounted)
     {
@@ -418,6 +407,7 @@ static void Dispatch(char *line)
     }
     else if (strcmp(line, "ERR") == 0 || strcmp(line, "HEALTH") == 0)
     {
+        (void)DataLogger_CheckCard(); /* so the SD line shows the card's state now */
         Health_Print();
     }
     else if (strcmp(line, "ERR CLEAR") == 0)
