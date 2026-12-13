@@ -22,9 +22,10 @@ static WebRelayToggleCallback s_relay_cb = nullptr;
 static char s_ota_csrf[17] = {0};
 static bool s_ota_upload_allowed = false;
 
-/* A full two-device table is about 7 KB.  This edit buffer must not be local:
- * HTTP handlers execute on Arduino's loopTask stack. */
+/* The table is about 20 KB.  These buffers must not be local: HTTP handlers
+ * execute on Arduino's loopTask stack. */
 static ModbusSystemConfig s_modbus_edit_buffer;
+static ModbusDeviceDraft s_draft;
 
 static bool validOtaCsrf() {
     return s_server.hasArg("csrf") && s_server.arg("csrf") == s_ota_csrf;
@@ -98,6 +99,7 @@ void WebServerManager::handleApiConfig() {
     doc["board_id"] = s_pcfg->board_id;
     doc["mqtt_user"] = s_pcfg->mqtt_user;
     doc["send_interval"] = s_pcfg->send_interval_min;
+    doc["tz"] = s_pcfg->tz_minutes;
     doc["topic_telemetry"] = s_pcfg->topic_telemetry;
     doc["topic_status"] = s_pcfg->topic_status;
     doc["topic_cmd"] = s_pcfg->topic_cmd;
@@ -137,6 +139,10 @@ void WebServerManager::handleSaveSettings() {
     if (s_server.hasArg("send_interval")) {
         s_pcfg->send_interval_min = (uint16_t)s_server.arg("send_interval").toInt();
         if (s_pcfg->send_interval_min == 0) s_pcfg->send_interval_min = 1;
+    }
+    if (s_server.hasArg("tz")) {
+        const long tz = s_server.arg("tz").toInt();
+        if (tz >= -720 && tz <= 840) s_pcfg->tz_minutes = static_cast<int16_t>(tz);
     }
     copyArg("topic_telemetry", s_pcfg->topic_telemetry, sizeof(s_pcfg->topic_telemetry));
     copyArg("topic_status", s_pcfg->topic_status, sizeof(s_pcfg->topic_status));
@@ -183,7 +189,7 @@ void WebServerManager::handleApiStatus() {
     /* The page asks for status only while it is open and visible, so this is
      * what drives the live reading; the answer is there on the next request. */
     STM32UARTBridge::requestLive();
-    const GenericDeviceTelemetry *live = STM32UARTBridge::getLiveDevices();
+    const GenericTable *live = STM32UARTBridge::getLiveDevices();
     sys["live"] = live != nullptr;
 
     JsonObject rel = doc["relays"].to<JsonObject>();
@@ -192,7 +198,8 @@ void WebServerManager::handleApiStatus() {
 
     JsonArray modbus = doc["modbus"].to<JsonArray>();
     for (uint8_t slot = 0; slot < MODBUS_DEVICE_SLOTS; ++slot) {
-        const GenericDeviceTelemetry &tele = live ? live[slot] : snap.modbus[slot];
+        const GenericTable &table = live ? *live : snap.modbus;
+        const GenericDeviceTelemetry &tele = table.devices[slot];
         const ModbusDeviceConfig &cfg = s_mcfg->devices[slot];
         JsonObject item = modbus.add<JsonObject>();
         item["name"] = cfg.display_name;
@@ -201,7 +208,7 @@ void WebServerManager::handleApiStatus() {
         item["online"] = tele.online;
         JsonArray metrics = item["metrics"].to<JsonArray>();
         for (uint8_t i = 0; i < tele.point_count; ++i) {
-            const GenericPointTelemetry &point = tele.points[i];
+            const GenericPointTelemetry &point = table.points[tele.first_point + i];
             if (!point.valid || point.type == GenericValueType::NONE) continue;
             JsonObject metric = metrics.add<JsonObject>();
             metric["k"] = point.key;
@@ -321,7 +328,7 @@ void WebServerManager::handleNtpSync() {
  *   [en,pub,key,label,unit,fc,addr,regs,type,scale,offset,dec,transform,aux,param,a,b,c]
  */
 static const size_t POINT_FIELDS = 18;
-static const size_t MODBUS_BODY_LIMIT = 24576;
+static const size_t MODBUS_BODY_LIMIT = 49152;
 
 /* Collects small pieces and sends them in chunks of about 1 KB. */
 static void chunk(String &buffer, const String &piece, bool flush = false) {
@@ -332,7 +339,8 @@ static void chunk(String &buffer, const String &piece, bool flush = false) {
     }
 }
 
-static void streamDevice(String &buffer, const ModbusDeviceConfig &d) {
+static void streamDevice(String &buffer, const ModbusDeviceConfig &d,
+                         const ModbusPointConfig *points) {
     JsonDocument doc;
     doc["en"] = d.enabled ? 1 : 0;
     doc["tpl"] = d.template_name;
@@ -351,7 +359,7 @@ static void streamDevice(String &buffer, const ModbusDeviceConfig &d) {
     chunk(buffer, piece);
 
     for (uint8_t i = 0; i < d.point_count; ++i) {
-        const ModbusPointConfig &p = d.points[i];
+        const ModbusPointConfig &p = points[i];
         doc.clear();
         JsonArray a = doc.to<JsonArray>();
         a.add(p.enabled ? 1 : 0);   a.add(p.publish ? 1 : 0);
@@ -379,6 +387,7 @@ void WebServerManager::handleApiModbus() {
     JsonDocument doc;
     doc["rev"] = s_mcfg->revision;
     doc["max"] = MODBUS_MAX_POINTS;
+    doc["total"] = MODBUS_TOTAL_POINTS;
     JsonArray types = doc["types"].to<JsonArray>();
     for (uint8_t i = 0; i < static_cast<uint8_t>(ModbusDataType::COUNT); ++i)
         types.add(ModbusConfigManager::dataTypeName(static_cast<ModbusDataType>(i)));
@@ -397,23 +406,22 @@ void WebServerManager::handleApiModbus() {
     chunk(buffer, piece);
     for (uint8_t slot = 0; slot < MODBUS_DEVICE_SLOTS; ++slot) {
         if (slot > 0) chunk(buffer, ",");
-        streamDevice(buffer, s_mcfg->devices[slot]);
+        const ModbusDeviceConfig &d = s_mcfg->devices[slot];
+        streamDevice(buffer, d, &s_mcfg->points[d.first_point]);
     }
     chunk(buffer, "]}", true);
     s_server.sendContent("");
 }
 
 void WebServerManager::handleApiTemplate() {
-    ModbusDeviceConfig &device = s_modbus_edit_buffer.devices[0];
-    memset(&device, 0, sizeof(device));
-    if (!ModbusConfigManager::applyTemplate(device, s_server.arg("name"))) {
+    if (!ModbusConfigManager::applyTemplate(s_draft, s_server.arg("name"))) {
         s_server.send(400, "text/plain", "Invalid template");
         return;
     }
     beginJsonStream();
     String buffer;
     buffer.reserve(1536);
-    streamDevice(buffer, device);
+    streamDevice(buffer, s_draft.device, s_draft.points);
     chunk(buffer, "", true);
     s_server.sendContent("");
 }
@@ -462,7 +470,8 @@ static bool readPoint(JsonArrayConst a, ModbusPointConfig &p) {
     return true;
 }
 
-static bool readDevice(JsonObjectConst o, ModbusDeviceConfig &d, String &reason) {
+static bool readDevice(JsonObjectConst o, ModbusDeviceDraft &draft, String &reason) {
+    ModbusDeviceConfig &d = draft.device;
     long en, slave, channel, baud, format, poll, retry;
     if (!readInt(o["en"], 0, 1, en) || !readInt(o["slave"], 1, 247, slave) ||
         !readInt(o["ch"], 0, 2, channel) || !readInt(o["baud"], 1200, 115200, baud) ||
@@ -476,7 +485,7 @@ static bool readDevice(JsonObjectConst o, ModbusDeviceConfig &d, String &reason)
         reason = "Too many points";
         return false;
     }
-    memset(&d, 0, sizeof(d));
+    memset(&draft, 0, sizeof(draft));
     d.enabled = en != 0;
     strlcpy(d.template_name, o["tpl"] | "custom", sizeof(d.template_name));
     strlcpy(d.display_name, o["name"] | "", sizeof(d.display_name));
@@ -488,7 +497,7 @@ static bool readDevice(JsonObjectConst o, ModbusDeviceConfig &d, String &reason)
     d.poll_interval_ms = static_cast<uint32_t>(poll);
     d.offline_retry_ms = static_cast<uint32_t>(retry);
     for (JsonVariantConst row : points) {
-        if (!readPoint(row.as<JsonArrayConst>(), d.points[d.point_count])) {
+        if (!readPoint(row.as<JsonArrayConst>(), draft.points[d.point_count])) {
             reason = "Invalid value in point " + String(d.point_count + 1);
             return false;
         }
@@ -518,8 +527,12 @@ void WebServerManager::handleSaveModbus() {
     ModbusSystemConfig &candidate = s_modbus_edit_buffer;
     String reason;
     for (uint8_t slot = 0; slot < MODBUS_DEVICE_SLOTS; ++slot) {
-        if (!readDevice(devices[slot].as<JsonObjectConst>(), candidate.devices[slot], reason)) {
+        if (!readDevice(devices[slot].as<JsonObjectConst>(), s_draft, reason)) {
             s_server.send(400, "text/plain", "Device " + String(slot + 1) + ": " + reason);
+            return;
+        }
+        if (!ModbusConfigManager::putDevice(candidate, slot, s_draft)) {
+            s_server.send(400, "text/plain", "Too many points: at most 256 in total");
             return;
         }
     }

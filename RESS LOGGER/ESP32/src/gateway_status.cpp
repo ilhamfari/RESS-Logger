@@ -130,12 +130,12 @@ void GatewayStatus::tick() {
     s_last = now | 1U;
 
     char payload[128];
-    snprintf(payload, sizeof(payload), "STAT,ESP,%lu,%s,%u,%d,%u,%u,%u,%lu,%ld,%u,%s",
+    snprintf(payload, sizeof(payload), "STAT,ESP,%lu,%s,%u,%d,%u,%u,%u,%lu,%ld,%u,%s,%d",
              (unsigned long)(now / 1000UL), resetReasonText(), wifiUp() ? 1U : 0U,
              wifiUp() ? (int)WiFi.RSSI() : 0, MQTTManager::isConnected() ? 1U : 0U,
              (unsigned)WiFi.softAPgetStationNum(), OTAManager::isBusy() ? 1U : 0U,
              (unsigned long)ESP.getFreeHeap(), publishAge(),
-             (unsigned)s_cfg->send_interval_min, FIRMWARE_VERSION);
+             (unsigned)s_cfg->send_interval_min, FIRMWARE_VERSION, (int)s_cfg->tz_minutes);
     STM32UARTBridge::sendStatus(payload);
 }
 

@@ -95,8 +95,8 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
-  /* Repaired I2C1 bus: RTC is probed once by RESS_App_Init(). A failed probe
-   * is non-fatal; runtime then waits for NTP without retrying/blocking. */
+  /* I2C1: RTC and EEPROM. A missing RTC is not fatal: RESS_App retries it and
+   * also takes the time from the ESP32. */
   MX_I2C1_Init();
   MX_SPI3_Init();
   MX_USART1_UART_Init();

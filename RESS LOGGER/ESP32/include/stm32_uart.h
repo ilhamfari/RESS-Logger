@@ -22,7 +22,14 @@ struct GenericDeviceTelemetry {
     bool online;
     char device_key[MODBUS_KEY_LENGTH];
     uint8_t point_count;
-    GenericPointTelemetry points[MODBUS_MAX_POINTS];
+    uint16_t first_point;        // index into GenericTable::points
+};
+
+// All devices share one pool of values.
+struct GenericTable {
+    GenericDeviceTelemetry devices[MODBUS_DEVICE_SLOTS];
+    GenericPointTelemetry points[MODBUS_TOTAL_POINTS];
+    uint16_t point_count;
 };
 
 struct LarkinTelemetry {
@@ -112,7 +119,7 @@ struct TelemetrySnapshot {
     uint32_t epoch;
     bool replayed;
     uint32_t config_revision;
-    GenericDeviceTelemetry modbus[MODBUS_DEVICE_SLOTS];
+    GenericTable modbus;
     LarkinTelemetry larkin;
     GoodWeTelemetry goodwe;
     InverterTelemetry sungrow;
@@ -160,9 +167,9 @@ public:
 
     // Current values for the open web page, separate from the logged snapshot
     // (no SD, no MQTT). requestLive() is rate limited; getLiveDevices() returns
-    // MODBUS_DEVICE_SLOTS entries, or nullptr when nothing recent has arrived.
+    // nullptr when nothing recent has arrived.
     static void requestLive();
-    static const GenericDeviceTelemetry *getLiveDevices();
+    static const GenericTable *getLiveDevices();
 
     static const TelemetrySnapshot& getLatestSnapshot();
     static const RelayState& getLatestRelay();

@@ -30,6 +30,7 @@ void NVSConfigManager::resetDefaults(SystemConfig &cfg) {
 
     cfg.send_interval_min = DEFAULT_INTERVAL_MIN;
     cfg.goodwe_enabled = true;
+    cfg.tz_minutes = DEFAULT_TZ_MINUTES;
     strlcpy(cfg.ota_manifest_url, DEFAULT_OTA_MANIFEST_URL, sizeof(cfg.ota_manifest_url));
     updateDerivedTopics(cfg);
 }
@@ -57,6 +58,7 @@ bool NVSConfigManager::loadConfig(SystemConfig &cfg) {
 
     cfg.send_interval_min = s_prefs.getUShort("interval", DEFAULT_INTERVAL_MIN);
     cfg.goodwe_enabled = s_prefs.getBool("gw_enable", true);
+    cfg.tz_minutes = s_prefs.getShort("tz", DEFAULT_TZ_MINUTES);
     if (cfg.send_interval_min == 0) {
         cfg.send_interval_min = 1;
     }
@@ -93,6 +95,7 @@ bool NVSConfigManager::saveConfig(const SystemConfig &cfg) {
 
     const bool stored = s_prefs.putUShort("interval", cfg.send_interval_min) == sizeof(uint16_t);
     s_prefs.putBool("gw_enable", cfg.goodwe_enabled);
+    s_prefs.putShort("tz", cfg.tz_minutes);
 
     s_prefs.putString("t_tele", cfg.topic_telemetry);
     s_prefs.putString("t_stat", cfg.topic_status);

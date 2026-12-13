@@ -19,7 +19,7 @@ extern "C" {
 #endif
 
 #define MB_MAX_REGS            125U   /* Modbus limit for FC 0x03 */
-#define MB_MAX_DEVICES         4U
+#define MB_MAX_DEVICES         16U
 #define MB_CHANNELS            3U     /* RS485-1 (USART3), RS485-2 (USART1), RS485-3 (USART6) */
 #define MB_RESPONSE_TIMEOUT_MS 200U   /* per plan: meter must answer in 200 ms */
 #define MB_INTERFRAME_MS       5U     /* > 3.5 chars at 9600 bps (~4 ms) */

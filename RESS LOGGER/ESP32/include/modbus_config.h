@@ -2,8 +2,10 @@
 
 #include <Arduino.h>
 
-constexpr uint8_t MODBUS_DEVICE_SLOTS = 3;
-constexpr uint8_t MODBUS_MAX_POINTS = 48;
+/* Must match CM_MAX_DEVICES, CM_MAX_DEVICE_POINTS and CM_MAX_POINTS on the STM32. */
+constexpr uint8_t MODBUS_DEVICE_SLOTS = 16;
+constexpr uint8_t MODBUS_MAX_POINTS = 64;       // per device
+constexpr uint16_t MODBUS_TOTAL_POINTS = 256;   // all devices together
 constexpr size_t MODBUS_KEY_LENGTH = 13;
 constexpr size_t MODBUS_LABEL_LENGTH = 25;
 constexpr size_t MODBUS_UNIT_LENGTH = 9;
@@ -60,12 +62,20 @@ struct ModbusDeviceConfig {
     uint32_t poll_interval_ms;
     uint32_t offline_retry_ms;
     uint8_t point_count;
-    ModbusPointConfig points[MODBUS_MAX_POINTS];
+    uint16_t first_point;        // its points in ModbusSystemConfig::points
 };
 
+/* Points are stored in slot order, one device after the other. */
 struct ModbusSystemConfig {
     uint32_t revision;
     ModbusDeviceConfig devices[MODBUS_DEVICE_SLOTS];
+    ModbusPointConfig points[MODBUS_TOTAL_POINTS];
+};
+
+/* One device with its own points: a template, or a device being read. */
+struct ModbusDeviceDraft {
+    ModbusDeviceConfig device;
+    ModbusPointConfig points[MODBUS_MAX_POINTS];
 };
 
 class ModbusConfigManager {
@@ -74,7 +84,10 @@ public:
     static bool save(ModbusSystemConfig &cfg);
     static void resetDefaults(ModbusSystemConfig &cfg);
     static bool validate(const ModbusSystemConfig &cfg, String &reason);
-    static bool applyTemplate(ModbusDeviceConfig &device, const String &name);
+    static bool applyTemplate(ModbusDeviceDraft &draft, const String &name);
+    // Puts a draft into a slot. Call for slots 0, 1, 2 ... in order. False if
+    // the 256 points are used up.
+    static bool putDevice(ModbusSystemConfig &cfg, uint8_t slot, const ModbusDeviceDraft &draft);
     static const char *dataTypeName(ModbusDataType type);
     static const char *transformName(ModbusTransform transform);
 };

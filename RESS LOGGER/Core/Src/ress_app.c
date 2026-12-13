@@ -27,10 +27,13 @@ static RessTimeSource_t s_time_src;
 static uint32_t        s_sync_tick;
 static uint32_t        s_last_time_req;
 static DS3231_Handle_t s_rtc;
-static bool            s_rtc_available;
+static uint32_t        s_next_rtc_tick;
+static bool            s_rtc_bad;          /* last write failed: do not read it */
+static int16_t         s_tz_min = RESS_TZ_DEFAULT_MIN;
+static char            s_tz_text[12] = "+07:00";
 
-static RessSnapshot_t  s_snap;      /* most recent snapshot */
-static RessSnapshot_t  s_replay_snap;
+/* One record buffer: taken, stored and read back one at a time (it is large). */
+static RessSnapshot_t  s_record;
 static uint32_t        s_last_seq;
 
 /* Recording and sending are driven by the STM32, not by the ESP32. */
@@ -48,8 +51,6 @@ static uint32_t        s_inflight_seq;     /* sent, waiting for $ACK,TELE */
 static uint32_t        s_inflight_tick;
 static uint32_t        s_next_send_tick;
 static uint32_t        s_next_copy_tick;   /* SD card writer */
-static bool            s_inflight_old;     /* from the previous SD card queue */
-static bool            s_old_queue_empty;
 
 #define UNIX_EPOCH_2026_UTC  1767225600UL
 
@@ -84,9 +85,11 @@ static void IncrementSecond(DS3231_Time_t *t)
     t->year++;
 }
 
-/* Software clock: seeded once by a valid DS3231 at boot, or later by ESP32
- * NTP/console time, then advanced from HAL_GetTick().  The RTC is deliberately
- * not polled in this loop, so a failed I2C bus cannot stall acquisition. */
+static uint32_t SecondsSince2026(const DS3231_Time_t *t);
+static void UpdateFatTime(void);
+
+/* Software clock: advanced from HAL_GetTick(), set by ESP32 NTP, the console or
+ * the DS3231 (see SyncWithRtc). It never waits for the ESP32. */
 static void RefreshTime(void)
 {
     uint32_t tick = HAL_GetTick();
@@ -105,12 +108,12 @@ static void RefreshTime(void)
         {
             IncrementSecond(&s_now);
         }
-        DataLogger_UpdateFatTime(&s_now);
+        UpdateFatTime();
     }
     else if ((tick - s_last_rtc_warn_tick) >= 30000U)
     {
         s_last_rtc_warn_tick = tick;
-        RESS_LOG("TIME", "NOT valid, waiting for NTP from ESP32 ($CMD,TIME) or SETTIME");
+        RESS_LOG("TIME", "NOT valid, waiting for the RTC, NTP from the ESP32 or SETTIME");
     }
 }
 
@@ -188,6 +191,86 @@ static bool EpochToDateTime(uint32_t epoch, DS3231_Time_t *out)
 }
 
 /* ------------------------------------------------------------------------- */
+/* Time zone                                                                  */
+/* ------------------------------------------------------------------------- */
+
+static void SetTimezone(int16_t minutes)
+{
+    if (minutes < -720 || minutes > 840) return;
+    s_tz_min = minutes;
+    unsigned m = (unsigned)(minutes < 0 ? -minutes : minutes);
+    snprintf(s_tz_text, sizeof(s_tz_text), "%c%02u:%02u", minutes < 0 ? '-' : '+',
+             m / 60U, m % 60U);
+}
+
+void RESS_App_LocalTime(uint32_t epoch, DS3231_Time_t *out)
+{
+    if (epoch >= UNIX_EPOCH_2026_UTC)
+    {
+        (void)EpochToDateTime(epoch + (uint32_t)((int32_t)s_tz_min * 60), out);
+    }
+}
+
+static void UpdateFatTime(void)
+{
+    DS3231_Time_t local = s_now; /* FAT file times are local time */
+    RESS_App_LocalTime(UNIX_EPOCH_2026_UTC + SecondsSince2026(&s_now), &local);
+    DataLogger_UpdateFatTime(&local);
+}
+
+/* ------------------------------------------------------------------------- */
+/* RTC                                                                        */
+/* ------------------------------------------------------------------------- */
+
+/* The DS3231 keeps the time while the ESP32 gives none: read at boot, then every
+ * minute to correct the drift of the software clock. A missing or failing chip
+ * is tried again later and never holds the loop longer than the I2C timeouts. */
+static void SyncWithRtc(void)
+{
+    uint32_t tick = HAL_GetTick();
+    if (s_rtc_bad || (int32_t)(tick - s_next_rtc_tick) < 0) return;
+    s_next_rtc_tick = tick + RESS_RTC_RETRY_MS;
+
+    HAL_IWDG_Refresh(&hiwdg);
+    if (HAL_I2C_IsDeviceReady(&hi2c1, DS3231_ADDR, 1U, 20U) != HAL_OK)
+    {
+        Health_Report(HC_RTC, 1U, "DS3231 0x68 no ACK (check I2C pull-ups)");
+        return;
+    }
+    DS3231_Time_t rtc;
+    if (DS3231_GetTime(&s_rtc, &rtc) != HAL_OK || rtc.year < 2026U || rtc.year > 2099U ||
+        rtc.month < 1U || rtc.month > 12U || rtc.date < 1U || rtc.date > 31U ||
+        rtc.hour > 23U || rtc.minute > 59U || rtc.second > 59U)
+    {
+        Health_Report(HC_RTC, 2U, "DS3231 time invalid / oscillator stopped");
+        return;
+    }
+    s_next_rtc_tick = tick + RESS_RTC_SYNC_MS;
+    Health_Ok(HC_RTC);
+    RefreshTime();
+
+    int32_t diff = (int32_t)(SecondsSince2026(&rtc) - SecondsSince2026(&s_now));
+    if (!s_time_valid || diff >= 2 || diff <= -2) /* 1 s is only rounding */
+    {
+        RESS_LOG("TIME", "clock %s from the RTC: %04u-%02u-%02u %02u:%02u:%02u UTC",
+                 s_time_valid ? "corrected" : "set", (unsigned)rtc.year, (unsigned)rtc.month,
+                 (unsigned)rtc.date, (unsigned)rtc.hour, (unsigned)rtc.minute,
+                 (unsigned)rtc.second);
+        s_now = rtc;
+        s_time_valid = true;
+        s_last_rtc_tick = HAL_GetTick();
+        UpdateFatTime();
+    }
+    /* The RTC is the source in use unless a time was received lately. */
+    if (s_time_src == TIME_SRC_NONE || s_time_src == TIME_SRC_RTC ||
+        HAL_GetTick() - s_sync_tick >= RESS_NTP_FRESH_MS)
+    {
+        s_time_src = TIME_SRC_RTC;
+        s_sync_tick = HAL_GetTick();
+    }
+}
+
+/* ------------------------------------------------------------------------- */
 /* Snapshot                                                                   */
 /* ------------------------------------------------------------------------- */
 
@@ -208,7 +291,7 @@ static uint32_t NextSeq(const DS3231_Time_t *timestamp)
 static void TakeSnapshot(uint32_t scheduled_epoch, int16_t rssi, uint32_t uptime,
                          const char *fw_version)
 {
-    RessSnapshot_t *s = &s_snap;
+    RessSnapshot_t *s = &s_record;
     memset(s, 0, sizeof(*s));
 
     ForceTimeRefresh();
@@ -234,7 +317,6 @@ static void TakeSnapshot(uint32_t scheduled_epoch, int16_t rssi, uint32_t uptime
         s->gateway_uptime = uptime;
         snprintf(s->gateway_fw_version, sizeof(s->gateway_fw_version), "%s", fw_version);
     }
-    s->sent = false;
 
     RESS_LOG("APP", "snapshot seq=%lu devices=%u cfg=%lu relays=0x%X", (unsigned long)s->seq,
              (unsigned)s->modbus.device_count, (unsigned long)s->modbus.revision,
@@ -247,7 +329,7 @@ static bool SnapshotAndLog(uint32_t scheduled_epoch, int16_t rssi, uint32_t upti
                            const char *fw_version)
 {
     TakeSnapshot(scheduled_epoch, rssi, uptime, fw_version);
-    if (FlashQueue_Push(&s_snap))
+    if (FlashQueue_Push(&s_record))
     {
         s_next_send_tick = s_next_copy_tick = HAL_GetTick();
         return true;
@@ -256,13 +338,13 @@ static bool SnapshotAndLog(uint32_t scheduled_epoch, int16_t rssi, uint32_t upti
     /* Flash unusable: keep the archive, and offer the record to MQTT once. */
     RESS_LOG("APP", "flash queue unavailable: writing straight to SD");
     const EspStatus_t *esp = EspWatch_Status();
-    if (esp != NULL && esp->mqtt) (void)ESP_Bridge_SendSnapshot(&s_snap);
-    return DataLogger_WriteCsv(&s_snap);
+    if (esp != NULL && esp->mqtt) (void)ESP_Bridge_SendSnapshot(&s_record);
+    return DataLogger_WriteCsv(&s_record);
 }
 
 static bool DataWaiting(void)
 {
-    return FlashQueue_Waiting(FQ_MQTT) > 0U || (s_inflight_old && s_inflight_seq != 0U);
+    return FlashQueue_Waiting(FQ_MQTT) > 0U;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -277,6 +359,15 @@ static void OnStat(const EspStatus_t *status)
         s_next_send_tick = HAL_GetTick(); /* broker is back: send at once */
     }
     EspWatch_OnHeartbeat(status);
+
+    if (status->tz_valid && status->tz_minutes != s_tz_min &&
+        status->tz_minutes >= -720 && status->tz_minutes <= 840)
+    {
+        SetTimezone(status->tz_minutes);
+        (void)Settings_SaveTimezone(s_tz_min);
+        if (s_time_valid) UpdateFatTime();
+        RESS_LOG("APP", "time zone is now UTC%s", s_tz_text);
+    }
 
     if (status->interval_min >= 1U && status->interval_min <= 1440U &&
         status->interval_min != s_interval_min)
@@ -327,18 +418,18 @@ static void CopyToSd(void)
     if (FlashQueue_Waiting(FQ_SD) == 0U && !FlashQueue_CopyingAll()) return;
 
     HAL_IWDG_Refresh(&hiwdg);
-    FQ_Result_t r = FlashQueue_Peek(FQ_SD, &s_replay_snap);
+    FQ_Result_t r = FlashQueue_Peek(FQ_SD, &s_record);
     if (r != FQ_OK)
     {
         s_next_copy_tick = tick + (r == FQ_BUSY ? 20UL : 1000UL);
         return;
     }
-    if (!DataLogger_WriteCsv(&s_replay_snap))
+    if (!DataLogger_WriteCsv(&s_record))
     {
         s_next_copy_tick = HAL_GetTick() + SD_RETRY_MS; /* stays in the queue */
         return;
     }
-    FlashQueue_Done(FQ_SD, s_replay_snap.seq);
+    FlashQueue_Done(FQ_SD, s_record.seq);
     s_next_copy_tick = HAL_GetTick() + SD_COPY_GAP_MS;
 }
 
@@ -358,27 +449,16 @@ static void SendQueued(void)
     if (esp == NULL || !esp->mqtt || (int32_t)(tick - s_next_send_tick) < 0) return;
 
     HAL_IWDG_Refresh(&hiwdg);
-    bool old = false;
-    /* Records the previous firmware left on the SD card go first. */
-    if (!s_old_queue_empty && DataLogger_IsMounted())
+    FQ_Result_t r = FlashQueue_Peek(FQ_MQTT, &s_record);
+    if (r != FQ_OK)
     {
-        old = DataLogger_LoadOldestPending(&s_replay_snap);
-        s_old_queue_empty = !old;
+        s_next_send_tick = tick + (r == FQ_BUSY ? 20UL : 1000UL);
+        return;
     }
-    if (!old)
-    {
-        FQ_Result_t r = FlashQueue_Peek(FQ_MQTT, &s_replay_snap);
-        if (r != FQ_OK)
-        {
-            s_next_send_tick = tick + (r == FQ_BUSY ? 20UL : 1000UL);
-            return;
-        }
-    }
-    s_inflight_old = old;
-    s_inflight_seq = s_replay_snap.seq;
+    s_inflight_seq = s_record.seq;
     s_inflight_tick = tick;
-    RESS_LOG("APP", "sending seq=%lu", (unsigned long)s_replay_snap.seq);
-    (void)ESP_Bridge_SendSnapshot(&s_replay_snap);
+    RESS_LOG("APP", "sending seq=%lu", (unsigned long)s_record.seq);
+    (void)ESP_Bridge_SendSnapshot(&s_record);
 }
 
 static int OnCmdRelay(uint8_t channel, uint8_t state)
@@ -417,12 +497,7 @@ static void OnAckTele(uint32_t seq, bool success)
         return;
     }
 
-    if (s_snap.valid && s_snap.seq == seq)
-    {
-        s_snap.sent = true;
-    }
-    if (s_inflight_old) (void)DataLogger_MarkSent(seq);
-    else FlashQueue_Done(FQ_MQTT, seq);
+    FlashQueue_Done(FQ_MQTT, seq);
     EspWatch_OnPublished();
 }
 
@@ -468,36 +543,6 @@ void RESS_App_Init(void)
     Health_Init();
     s_last_rtc_tick = HAL_GetTick();
     DS3231_Init(&s_rtc, &hi2c1);
-    DS3231_Time_t rtc_time;
-    /* One bounded probe only.  A reachable RTC with an invalid/OSF time is
-     * kept available so the first NTP update can initialize it.  A missing or
-     * failed I2C bus is never retried during this boot. */
-    s_rtc_available = HAL_I2C_IsDeviceReady(&hi2c1, DS3231_ADDR, 1U, 20U) == HAL_OK;
-    bool rtc_time_valid = s_rtc_available && DS3231_GetTime(&s_rtc, &rtc_time) == HAL_OK &&
-                          rtc_time.year >= 2026U && rtc_time.year <= 2099U &&
-                          rtc_time.month >= 1U && rtc_time.month <= 12U &&
-                          rtc_time.date >= 1U && rtc_time.date <= 31U &&
-                          rtc_time.hour <= 23U && rtc_time.minute <= 59U && rtc_time.second <= 59U;
-    if (rtc_time_valid)
-    {
-        s_now = rtc_time;
-        s_time_valid = true;
-        s_time_src = TIME_SRC_RTC;
-        s_sync_tick = s_last_rtc_tick;
-        DataLogger_UpdateFatTime(&s_now);
-        RESS_LOG("TIME", "RTC valid at boot: %04u-%02u-%02u %02u:%02u:%02u UTC",
-                 (unsigned)s_now.year, (unsigned)s_now.month, (unsigned)s_now.date,
-                 (unsigned)s_now.hour, (unsigned)s_now.minute, (unsigned)s_now.second);
-    }
-    else if (s_rtc_available)
-    {
-        RESS_LOG("TIME", "RTC detected but time invalid; waiting for NTP to initialize it");
-        Health_Report(HC_RTC, 2U, "DS3231 time invalid / oscillator stopped");
-    }
-    else
-    {
-        RESS_LOG("TIME", "RTC unavailable/invalid; disabled for this boot, waiting for NTP");
-    }
 
     Relay_Init();
 
@@ -509,6 +554,7 @@ void RESS_App_Init(void)
     Settings_Init();
     (void)Settings_LoadConfig(); /* poll and record without waiting for the ESP32 */
     s_interval_min = Settings_LoadInterval(DEFAULT_INTERVAL_MIN);
+    SetTimezone(Settings_LoadTimezone(RESS_TZ_DEFAULT_MIN));
 
     DataLogger_Init();
     EspWatch_Init();
@@ -516,6 +562,9 @@ void RESS_App_Init(void)
     s_last_time_req = HAL_GetTick() - 5000U; /* ask for the time right away */
 
     Health_BootProbe();
+    s_next_rtc_tick = HAL_GetTick();
+    SyncWithRtc();
+    if (!s_time_valid) RESS_LOG("TIME", "no time from the RTC; waiting for NTP or SETTIME");
     (void)FlashQueue_Init(); /* after the probe: nothing may be erasing during it */
 
     RESS_LOG("APP", "ready. Console commands: HELP");
@@ -523,8 +572,9 @@ void RESS_App_Init(void)
 
 void RESS_App_Process(void)
 {
-    Modbus_Poll();
+    if (!CM_ConfigBusy()) Modbus_Poll(); /* a new setup arrives first */
     RefreshTime();
+    SyncWithRtc();
     ESP_Bridge_Process();
 
     if (s_config_dirty)
@@ -554,6 +604,7 @@ void RESS_App_PrintLink(void)
            (unsigned)s_interval_min, (unsigned long)CM_GetRevision(),
            (unsigned)CM_GetEnabledDeviceCount());
     printf("  clock         : %s\r\n", s_time_valid ? "OK" : "NOT SET, nothing is recorded");
+    printf("  time zone     : UTC%s\r\n", s_tz_text);
     if (!FlashQueue_Ready())
     {
         printf("  flash queue   : NOT AVAILABLE (records go straight to SD)\r\n");
@@ -605,17 +656,44 @@ bool RESS_App_SetTime(uint16_t year, uint8_t month, uint8_t date,
     s_last_rtc_tick = HAL_GetTick();
     s_sync_tick = s_last_rtc_tick;
     s_time_src = TIME_SRC_MANUAL; /* OnCmdTime() overrides this to NTP */
-    DataLogger_UpdateFatTime(&s_now);
+    UpdateFatTime();
 
-    if (s_rtc_available && DS3231_SetTime(&s_rtc, &s_now) != HAL_OK)
-    {
-        s_rtc_available = false;
-        RESS_LOG("TIME", "RTC write failed; RTC disabled until next boot");
-    }
+    /* Always tried, also after a failure. If the write fails the chip may hold
+     * an old time, so it is not read again until a write succeeds. */
+    s_rtc_bad = DS3231_SetTime(&s_rtc, &s_now) != HAL_OK;
+    if (s_rtc_bad) Health_Report(HC_RTC, 3U, "DS3231 write failed");
 
     RESS_LOG("TIME", "software clock set: %04u-%02u-%02u %02u:%02u:%02u UTC", (unsigned)year,
              (unsigned)month, (unsigned)date, (unsigned)hour, (unsigned)minute, (unsigned)second);
     return true;
+}
+
+bool RESS_App_SetLocalTime(uint16_t year, uint8_t month, uint8_t date,
+                           uint8_t hour, uint8_t minute, uint8_t second)
+{
+    DS3231_Time_t t = { year, month, date, hour, minute, second };
+    if (year < 2026U || year > 2099U || month < 1U || month > 12U || date < 1U ||
+        date > 31U || hour > 23U || minute > 59U || second > 59U ||
+        !EpochToDateTime(UNIX_EPOCH_2026_UTC + SecondsSince2026(&t) -
+                         (uint32_t)((int32_t)s_tz_min * 60), &t))
+    {
+        RESS_LOG("RTC", "SETTIME rejected: value out of range");
+        return false;
+    }
+    return RESS_App_SetTime(t.year, t.month, t.date, t.hour, t.minute, t.second);
+}
+
+bool RESS_App_GetLocalTime(DS3231_Time_t *out)
+{
+    RefreshTime();
+    *out = s_now;
+    if (s_time_valid) RESS_App_LocalTime(UNIX_EPOCH_2026_UTC + SecondsSince2026(&s_now), out);
+    return s_time_valid;
+}
+
+const char *RESS_App_TimezoneText(void)
+{
+    return s_tz_text;
 }
 
 void RESS_App_GetDeviceStatus(bool *meter_on, bool *goodwe_on, bool *sungrow_on)

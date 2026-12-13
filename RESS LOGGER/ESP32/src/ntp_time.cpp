@@ -47,6 +47,7 @@ static bool s_last_wifi_connected = false;
 static volatile bool s_sntp_done = false;       // set from the SNTP task callback
 static bool s_sntp_reported = false;
 static const char *s_source = "none";
+static int16_t s_tz_min = DEFAULT_TZ_MINUTES;
 
 static void sntpSyncCallback(struct timeval *tv) {
     (void)tv;
@@ -91,6 +92,14 @@ const char *NTPTimeManager::getSource() {
     return s_source;
 }
 
+void NTPTimeManager::setTimezone(int16_t minutes) {
+    s_tz_min = minutes;
+}
+
+int16_t NTPTimeManager::getTimezone() {
+    return s_tz_min;
+}
+
 String NTPTimeManager::getFormattedTime() {
     time_t now;
     time(&now);
@@ -98,9 +107,13 @@ String NTPTimeManager::getFormattedTime() {
         return "Not Synchronized";
     }
     struct tm timeinfo;
-    gmtime_r(&now, &timeinfo);
-    char buf[32];
-    strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S UTC", &timeinfo);
+    const time_t local = now + static_cast<time_t>(s_tz_min) * 60;
+    gmtime_r(&local, &timeinfo);
+    char buf[40];
+    const size_t n = strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &timeinfo);
+    const unsigned offset = static_cast<unsigned>(abs(s_tz_min));
+    snprintf(buf + n, sizeof(buf) - n, " UTC%c%02u:%02u", s_tz_min < 0 ? '-' : '+',
+             offset / 60U, offset % 60U);
     return String(buf);
 }
 

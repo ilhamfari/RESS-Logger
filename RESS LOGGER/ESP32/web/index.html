@@ -48,7 +48,7 @@ th{font-size:13px}tr:last-child td{border-bottom:0}
 .status td:first-child{color:var(--muted);width:38%}
 .act{white-space:nowrap;text-align:right}
 .tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
-.tabs button{border-color:transparent;background:none;color:var(--muted)}.tabs button.on{background:var(--off);color:var(--text)}
+.tabs button{border-color:transparent;background:none;color:var(--muted)}.tabs button.on{background:var(--off);color:var(--text)}.tabs button.primary{background:var(--accent);color:var(--onaccent)}
 .values{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px;margin-top:12px}
 .val{border:1px solid var(--line);border-radius:10px;padding:9px 11px;min-width:0}.val span{display:block;font-size:12px;color:var(--muted)}.val b{font-size:18px;overflow-wrap:anywhere}
 .path{display:flex;gap:6px;margin-bottom:14px}.node{flex:1;background:var(--card);border:1px solid var(--line);border-top:3px solid var(--accent);border-radius:10px;padding:10px 12px;min-width:0}
@@ -96,6 +96,8 @@ var C=null,S=null,M=null;                       /* settings, live status, Modbus
 var dev=0,edit=null,draft=null,isNew=false,dirty=false,busy=false;
 var testHex=null,testOut="";                    /* "Test a request" input and result */
 var DERIVED=[3,4,5];                            /* Multiply, Add, Average 3 */
+/* Time zones, minutes from UTC */
+var ZONES=[-720,-660,-600,-570,-540,-480,-420,-360,-300,-240,-210,-180,-120,-60,0,60,120,180,210,240,270,300,330,345,360,390,420,480,525,540,570,600,630,660,720,765,780,840];
 
 function $(id){return document.getElementById(id);}
 function esc(s){return String(s===undefined||s===null?"":s).replace(/[&<>"']/g,function(c){return "&#"+c.charCodeAt(0)+";";});}
@@ -109,6 +111,7 @@ function field(label,value,attr){return "<label>"+label+'<input value="'+esc(val
 function opts(list,sel){return list.map(function(o){var v=Array.isArray(o)?o[0]:o,t=Array.isArray(o)?o[1]:o;return '<option value="'+esc(v)+'"'+(String(v)===String(sel)?" selected":"")+">"+esc(t)+"</option>";}).join("");}
 function select(label,list,value,attr){return "<label>"+label+"<select "+(attr||"")+">"+opts(list,value)+"</select></label>";}
 function numbered(list){return list.map(function(t,i){return [i,t];});}
+function zone(m){var a=Math.abs(m);return "UTC"+(m<0?"-":"+")+two(Math.floor(a/60))+":"+two(a%60);}
 function quality(rssi){return rssi>=-55?"Excellent":rssi>=-67?"Good":rssi>=-78?"Fair":"Weak";}
 function hex(n){return n.toString(16).toUpperCase().padStart(2,"0");}
 function crc(b){var c=0xFFFF;b.forEach(function(x){c^=x;for(var i=0;i<8;i++)c=c&1?(c>>1)^0xA001:c>>1;});return [c&255,c>>8];}
@@ -147,6 +150,7 @@ function dashboard(){
   h+='<div class="card"><h2>Relay control</h2><table><thead><tr><th>Channel</th><th>Pin</th><th>Status</th><th>Switch</th></tr></thead><tbody>'+
     [1,2].map(function(n){var v=S.relays["r"+n]==1;return "<tr><td>Relay "+n+'</td><td class="mono">'+(n===1?"PA7":"PC0")+"</td><td>"+pill(v?"ok":"off",v?"ON":"OFF")+'</td><td><button class="switch '+(v?"on":"")+'" role="switch" aria-checked="'+v+'" aria-label="Relay '+n+'" data-relay="'+n+'"></button></td></tr>';}).join("")+"</tbody></table></div>";
   h+='<div class="grid">'+S.modbus.map(function(m,i){
+    if(!m.enabled&&!m.name)return "";             /* empty device slot */
     var list=m.online?m.metrics.slice(0,8):[];
     return '<div class="card"><div class="row"><h2>'+esc(m.name)+"</h2>"+devState(i)+'</div><div class="muted small mono">'+esc(m.key)+"</div>"+
       (list.length?'<div class="values">'+list.map(function(x){return '<div class="val"><span>'+esc(x.k)+"</span><b>"+esc(x.v)+"</b></div>";}).join("")+"</div>":'<p class="muted">'+(!m.enabled?"Disabled on the Devices page.":"No data.")+"</p>")+"</div>";
@@ -155,19 +159,54 @@ function dashboard(){
 }
 
 /* ---------- devices ---------- */
+/* The logger has a fixed table of device slots; only the used ones are shown. */
+function used(d){return !!(+d.en||d.pts.length||d.name);}
+function pointTotal(){return M.devices.reduce(function(n,x){return n+x.pts.length;},0);}
+function newPoint(n){return [1,1,"point_"+n,"New point","",3,0,1,0,1,0,0,0,0,0,-1,-1,-1];}
+function emptyDevice(){return {en:0,tpl:"custom",name:"",key:"",slave:1,ch:0,baud:9600,fmt:0,poll:5000,retry:15000,pts:[]};}
+/* Payload device keys must differ, e.g. when two meters use the same template. */
+function uniqueKey(key,at){
+  var k=key,n=2;
+  while(M.devices.some(function(x,i){return i!==at&&used(x)&&x.key===k;})){var end="_"+n++;k=key.slice(0,12-end.length)+end;}
+  return k;
+}
+function addDevice(){
+  var i=M.devices.findIndex(function(x){return !used(x);});
+  if(i<0||pointTotal()>=M.total)return;
+  var d=emptyDevice();
+  d.en=1;d.name="Device "+(i+1);d.key=uniqueKey("dev_"+(i+1),i);d.pts=[newPoint(1)];
+  while(M.devices.some(function(x){return used(x)&&+x.ch===0&&+x.slave===d.slave;}))d.slave++;
+  M.devices[i]=d;dev=i;testHex=null;testOut="";dirty=true;render();
+}
+function removeDevice(){
+  var d=M.devices[dev];
+  if(!confirm('Remove "'+(d.name||d.key)+'" and its '+d.pts.length+" points? Nothing changes on the logger until you save."))return;
+  M.devices[dev]=emptyDevice();testHex=null;testOut="";dirty=true;render();
+}
+function loadTemplate(n){
+  var o=M.devices[dev];
+  if(pointTotal()-o.pts.length+n.pts.length>M.total){alert("This template has "+n.pts.length+" points. The logger holds at most "+M.total+" points in total.");return;}
+  n.ch=o.ch;n.en=o.en;n.key=uniqueKey(n.key,dev);
+  if(M.devices.some(function(x,i){return i!==dev&&used(x)&&x.name===n.name;}))n.name=n.name.slice(0,21)+" "+(dev+1);
+  M.devices[dev]=n;dirty=true;render();
+}
 function devicesPage(){
   if(!M){json("/api/modbus").then(function(m){M=m;render();}).catch(fail);return "Loading...";}
-  var d=M.devices[dev];
-  var h='<h1>Devices</h1><p class="sub">'+M.devices.length+" device slots &middot; "+M.devices.reduce(function(n,x){return n+x.pts.length;},0)+" points &middot; configuration revision "+M.rev+" &middot; read-only Modbus RTU FC03/FC04</p>";
-  h+='<div class="tabs">'+M.devices.map(function(x,i){return '<button class="'+(i===dev?"on":"")+'" data-dev="'+i+'">'+esc(x.name||("Device "+(i+1)))+' <span class="muted">'+x.pts.length+"</span></button>";}).join("")+"</div>";
-  h+='<div class="card"><div class="row"><h2>Connection <span id="dstate">'+devState(dev)+'</span></h2><label><input type="checkbox" data-k="en"'+(d.en?" checked":"")+">Enabled</label></div><div class=\"fields\">"+
+  var list=M.devices.map(function(x,i){return i;}).filter(function(i){return used(M.devices[i]);});
+  if(list.indexOf(dev)<0)dev=list.length?list[0]:0;
+  var d=M.devices[dev],total=pointTotal(),full=total>=M.total;
+  var h='<h1>Devices</h1><p class="sub">'+list.length+" of "+M.devices.length+" devices &middot; "+total+" of "+M.total+" points &middot; configuration revision "+M.rev+" &middot; read-only Modbus RTU FC03/FC04</p>";
+  h+='<div class="tabs">'+list.map(function(i){var x=M.devices[i];return '<button class="'+(i===dev?"on":"")+'" data-dev="'+i+'">'+esc(x.name||("Device "+(i+1)))+' <span class="muted">'+x.pts.length+"</span></button>";}).join("")+
+    '<button class="primary" data-newdev="1"'+(list.length>=M.devices.length||full?" disabled":"")+">+ Add device</button></div>";
+  if(!list.length)return h+(dirty?saveBar():"");
+  h+='<div class="card"><div class="row"><h2>Connection <span id="dstate">'+devState(dev)+'</span></h2><span class="row"><label><input type="checkbox" data-k="en"'+(+d.en?" checked":"")+'>Enabled</label><button class="danger" data-rmdev="1">Remove device</button></span></div><div class="fields">'+
     field("Display name",d.name,'maxlength="24" data-k="name"')+field("Payload device key",d.key,'maxlength="12" data-k="key"')+
     select("RS485 port",[[0,"RS485-1"],[1,"RS485-2"],[2,"RS485-3"]],d.ch,'data-k="ch"')+field("Slave ID",d.slave,'type="number" min="1" max="247" data-k="slave"')+
     select("Baud",[1200,2400,4800,9600,19200,38400,57600,115200],d.baud,'data-k="baud"')+select("Serial format",[[0,"8N1"],[1,"8N2"],[2,"8E1"]],d.fmt,'data-k="fmt"')+
     field("Poll interval (ms)",d.poll,'type="number" min="100" data-k="poll"')+field("Offline retry (ms)",d.retry,'type="number" min="100" data-k="retry"')+"</div>"+
     '<div class="row" style="justify-content:flex-start;align-items:flex-end;margin-top:14px">'+select("Template (device model)",[["goodwe","GoodWe GW10KT-DT"],["larkin","Larkin power meter"],["sungrow","Sungrow inverter"],["custom","Custom device"]],d.tpl,'id="tpl"')+'<button data-load="1">Load template</button></div>'+
     '<div class="note">A <b>template</b> is a ready-made point list for one device model. Loading it <b>replaces</b> the points below; nothing changes on the logger until you save.</div></div>';
-  h+='<div class="card"><div class="row"><h2>Points ('+d.pts.length+" of "+M.max+')</h2><button class="primary" data-add="1"'+(d.pts.length>=M.max?" disabled":"")+">+ Add point</button></div><table><thead><tr><th>Use</th><th>Name</th><th class=\"hide-s\">Register</th><th class=\"hide-s\">Type</th><th>Last value</th><th></th></tr></thead><tbody>"+
+  h+='<div class="card"><div class="row"><h2>Points ('+d.pts.length+" of "+M.max+')</h2><button class="primary" data-add="1"'+(d.pts.length>=M.max||full?" disabled":"")+">+ Add point</button></div><table><thead><tr><th>Use</th><th>Name</th><th class=\"hide-s\">Register</th><th class=\"hide-s\">Type</th><th>Last value</th><th></th></tr></thead><tbody>"+
     d.pts.map(function(p,i){
       var calc=DERIVED.indexOf(+p[12])>=0;
       return '<tr><td><input type="checkbox" data-use="'+i+'"'+(+p[0]?" checked":"")+' aria-label="Use point"></td><td>'+esc(p[3]||p[2])+'<div class="muted small mono">'+esc(p[2])+'</div></td><td class="hide-s mono">'+(calc?"calculated":"FC0"+p[5]+" @ "+p[6])+'</td><td class="hide-s">'+esc(calc?M.calc[p[12]]:M.types[p[8]])+'</td><td data-v="'+esc(p[2])+'" data-u="'+esc(p[4])+'">'+esc(withUnit(dev,p[2],p[4]))+'</td><td class="act"><button data-edit="'+i+'">Edit</button> <button class="danger" data-del="'+i+'">Delete</button></td></tr>';
@@ -284,6 +323,7 @@ function settings(){
   '<div class="stats"><div class="card"><span>Device IP</span><b>'+esc(C.ip)+'</b></div><div class="card"><span>Wi-Fi signal</span><b>'+(C.rssi?C.rssi+" dBm":"N/A")+"</b>"+(C.rssi?'<span class="small">'+quality(C.rssi)+"</span>":"")+'</div><div class="card"><span>Current mode</span><b style="font-size:16px">'+esc(C.mode)+"</b></div></div>"+
   '<div class="card"><div class="row"><h2>Wi-Fi settings</h2><button data-scan="1">Scan Wi-Fi</button></div><div id="scan"></div><div class="fields">'+field("Wi-Fi SSID",C.wifi_ssid,'name="wifi_ssid" id="ssid" maxlength="63" required')+pwd("Wi-Fi password","wifi_pass",C.wifi_pass_set)+"</div></div>"+
   '<div class="card"><h2>MQTT broker settings</h2><div class="fields">'+field("Broker host / IP",C.mqtt_server,'name="mqtt_server" maxlength="127"')+field("Broker port",C.mqtt_port,'type="number" name="mqtt_port"')+field("Board ID (14 characters)",C.board_id,'name="board_id" maxlength="31"')+field("MQTT username",C.mqtt_user,'name="mqtt_user" maxlength="63"')+pwd("MQTT password","mqtt_pass",C.mqtt_pass_set)+"</div></div>"+
+  '<div class="card"><h2>Time zone</h2><div class="fields">'+select("Local time (CSV files, console and display)",ZONES.map(function(m){return [m,zone(m)];}),C.tz,'name="tz"')+'</div><p class="small muted">MQTT timestamps always stay UTC.</p></div>'+
   '<div class="card"><h2>Transmission and topics</h2><div class="fields">'+field("Telemetry send interval (minutes)",C.send_interval,'type="number" min="1" max="60" name="send_interval"')+field("Telemetry topic",C.topic_telemetry,'name="topic_telemetry" maxlength="127"')+field("Status / LWT topic",C.topic_status,'name="topic_status" maxlength="127"')+field("Relay command topic",C.topic_cmd,'name="topic_cmd" maxlength="127"')+'</div><p><button class="primary" data-settings="1">Save and reboot</button></p></div>';
 }
 function scan(){
@@ -371,9 +411,11 @@ document.addEventListener("click",function(e){
   else if(s.test)runTest(t);
   else if(s.load){
     if(!confirm("Replace all points of this device with the template?"))return;
-    json("/api/modbus/template?name="+$("tpl").value).then(function(n){var o=M.devices[dev];n.ch=o.ch;n.en=o.en;M.devices[dev]=n;dirty=true;render();}).catch(fail);
+    json("/api/modbus/template?name="+$("tpl").value).then(loadTemplate).catch(fail);
   }
-  else if(s.add){var pts=M.devices[dev].pts;pts.push([1,1,"point_"+(pts.length+1),"New point","",3,0,1,0,1,0,0,0,0,0,-1,-1,-1]);edit=pts.length-1;draft=pts[edit].slice();isNew=true;touched();render();}
+  else if(s.newdev)addDevice();
+  else if(s.rmdev)removeDevice();
+  else if(s.add){var pts=M.devices[dev].pts;pts.push(newPoint(pts.length+1));edit=pts.length-1;draft=pts[edit].slice();isNew=true;touched();render();}
   else if(s.edit!==undefined){edit=+s.edit;draft=M.devices[dev].pts[edit].slice();isNew=false;drawer();}
   else if(s.del!==undefined)deletePoint(+s.del);
   else if(s.apply)applyPoint();
@@ -385,7 +427,7 @@ document.addEventListener("click",function(e){
   else if(s.show){var i=t.previousElementSibling;i.type=i.type==="password"?"text":"password";t.textContent=i.type==="password"?"Show":"Hide";}
   else if(s.settings){
     var data={},bad=null;
-    document.querySelectorAll("#view input[name]").forEach(function(el){data[el.name]=el.value;if(!el.checkValidity())bad=el;});
+    document.querySelectorAll("#view input[name],#view select[name]").forEach(function(el){data[el.name]=el.value;if(!el.checkValidity())bad=el;});
     if(bad)bad.reportValidity();else saveSettings(data);
   }
   else if(s.url)saveSettings({ota_manifest_url:$("manifest").value});

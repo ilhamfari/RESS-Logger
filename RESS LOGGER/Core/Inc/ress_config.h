@@ -32,8 +32,20 @@
 
 /* RTC read period for timestamps */
 #define RESS_RTC_REFRESH_MS        1000U
+/* The DS3231 is read again to correct the software clock, and sooner if it did
+ * not answer. The ESP32 sends NTP time every 10 minutes while it works. */
+#define RESS_RTC_SYNC_MS           60000U
+#define RESS_RTC_RETRY_MS          30000U
+#define RESS_NTP_FRESH_MS          900000UL
+
+/* Local time of CSV files and the console, minutes from UTC (GMT+7). The web
+ * page changes it. The RTC, records and MQTT timestamps stay UTC. */
+#define RESS_TZ_DEFAULT_MIN        420
 
 /* Number of relay channels (PA7, PC0) */
 #define RESS_RELAY_COUNT           2U
+
+/* USART2 to the ESP32; must match STM32_BAUD_RATE in ESP32/include/config.h. */
+#define RESS_ESP_BAUD   460800UL
 
 #endif /* RESS_CONFIG_H */

@@ -13,8 +13,8 @@
 #define LAYOUT_BASE     0x010000UL
 #define LAYOUT_SLOTS    128U
 
-#define SECTOR_MAGIC    0x31515346UL  /* "FSQ1" */
-#define LAYOUT_MAGIC    0x3154594CUL  /* "LYT1" */
+#define SECTOR_MAGIC    0x32515346UL  /* "FSQ2": up to 16 devices */
+#define LAYOUT_MAGIC    0x3254594CUL  /* "LYT2" */
 #define RECORD_MAGIC    0x5251U
 #define REC_MAX         2048U
 
@@ -47,8 +47,8 @@ typedef struct __attribute__((packed))
     uint32_t uptime;
     char fw[16];
     uint8_t relays;
-    uint8_t enabled_mask;
-    uint8_t online_mask;
+    uint16_t enabled_mask;
+    uint16_t online_mask;
 } RecordHeader_t;
 
 #define CRC_START       8U    /* offset of layout_hash */
@@ -80,6 +80,8 @@ typedef struct
 } Cursor_t;
 
 _Static_assert(sizeof(SectorHeader_t) + REC_MAX <= SECTOR, "a record must fit in one sector");
+_Static_assert(sizeof(LayoutHeader_t) + CM_MAX_DEVICES * sizeof(LayoutDevice_t) +
+               CM_MAX_POINTS * sizeof(LayoutPoint_t) <= SECTOR, "the names must fit in one sector");
 
 static W25Q16_Handle_t s_flash;
 static bool s_ready, s_erasing, s_spare_ready, s_copy_all;
@@ -244,10 +246,19 @@ static void DropTail(void)
     s_tail = Next(s_tail);
 }
 
+/* Sector and layout headers start with their magic, and it is written last: a
+ * power cut must not leave a valid header with a half-written serial number. */
+static bool WriteHeader(uint32_t addr, const void *header, uint32_t len)
+{
+    const uint8_t *h = header;
+    return Write(addr + sizeof(uint32_t), h + sizeof(uint32_t), len - sizeof(uint32_t)) &&
+           Write(addr, h, sizeof(uint32_t));
+}
+
 static bool OpenSector(uint16_t sector)
 {
     SectorHeader_t h = { SECTOR_MAGIC, s_head_serial + 1U, 0xFFU, { 0xFFU, 0xFFU, 0xFFU } };
-    if (!Write(SectorAddr(sector), &h, sizeof(h))) return false;
+    if (!WriteHeader(SectorAddr(sector), &h, sizeof(h))) return false;
     s_head_serial++;
     s_head.sector = sector;
     s_head.offset = sizeof(SectorHeader_t);
@@ -295,8 +306,6 @@ void FlashQueue_Process(void)
 /* Parameter names, one copy per setup version                                */
 /* ------------------------------------------------------------------------- */
 
-static bool IsPublished(const CM_PointConfig_t *p) { return p->enabled && p->publish; }
-
 /* Runs over the layout of a snapshot: hashes it, and writes it if addr != 0. */
 static bool WalkLayout(const CM_Snapshot_t *m, uint32_t addr, uint32_t *hash)
 {
@@ -306,14 +315,11 @@ static bool WalkLayout(const CM_Snapshot_t *m, uint32_t addr, uint32_t *hash)
         const CM_DeviceSnapshot_t *d = &m->devices[slot];
         LayoutDevice_t dev;
         memset(&dev, 0, sizeof(dev));
-        dev.enabled = d->enabled ? 1U : 0U;
         if (d->enabled)
         {
+            dev.enabled = 1U;
+            dev.count = d->point_count;
             memcpy(dev.key, d->device_key, sizeof(dev.key));
-            for (uint8_t i = 0U; i < d->point_count; i++)
-            {
-                if (IsPublished(&d->points[i])) dev.count++;
-            }
         }
         h = Hash(h, &dev, sizeof(dev));
         if (addr != 0U)
@@ -323,10 +329,10 @@ static bool WalkLayout(const CM_Snapshot_t *m, uint32_t addr, uint32_t *hash)
         }
         for (uint8_t i = 0U; d->enabled && i < d->point_count; i++)
         {
-            if (!IsPublished(&d->points[i])) continue;
+            const CM_SnapshotPoint_t *p = &m->points[d->first_point + i];
             LayoutPoint_t pt;
-            memcpy(pt.key, d->points[i].key, sizeof(pt.key));
-            pt.decimals = d->points[i].decimals;
+            memcpy(pt.key, p->key, sizeof(pt.key));
+            pt.decimals = p->value.decimals;
             h = Hash(h, &pt, sizeof(pt));
             if (addr != 0U)
             {
@@ -362,7 +368,7 @@ static int StoreLayout(const CM_Snapshot_t *m, uint32_t *hash)
     if (!Erase(addr) || !WalkLayout(m, addr + sizeof(LayoutHeader_t), &written)) return -1;
     /* Header last: a half-written layout is never used. */
     LayoutHeader_t h = { LAYOUT_MAGIC, s_layout_serial + 1U, *hash };
-    if (!Write(addr, &h, sizeof(h))) return -1;
+    if (!WriteHeader(addr, &h, sizeof(h))) return -1;
     s_layout_serial++;
     s_layout_hash[next] = *hash;
     s_layout_next = (uint8_t)((next + 1U) % LAYOUT_SLOTS);
@@ -396,13 +402,12 @@ static uint16_t Encode(const RessSnapshot_t *s, uint8_t slot_index, uint32_t has
     {
         const CM_DeviceSnapshot_t *d = &s->modbus.devices[slot];
         if (!d->enabled) continue;
-        h.enabled_mask |= (uint8_t)(1U << slot);
-        if (d->online) h.online_mask |= (uint8_t)(1U << slot);
+        h.enabled_mask |= (uint16_t)(1U << slot);
+        if (d->online) h.online_mask |= (uint16_t)(1U << slot);
 
         for (uint8_t i = 0U; i < d->point_count; i++)
         {
-            if (!IsPublished(&d->points[i])) continue;
-            const CM_PointValue_t *v = &d->values[i];
+            const CM_PointValue_t *v = &s->modbus.points[d->first_point + i].value;
             uint8_t type = (d->online && v->valid) ? (uint8_t)v->type : (uint8_t)CM_VALUE_NONE;
             uint32_t len = 4U;
             if (type == (uint8_t)CM_VALUE_TEXT)
@@ -412,7 +417,7 @@ static uint16_t Encode(const RessSnapshot_t *s, uint8_t slot_index, uint32_t has
                 len++; /* length byte */
             }
             /* Keep room for one byte per remaining point. */
-            if (pos + 1U + len > REC_MAX - (uint32_t)(CM_MAX_DEVICES * CM_MAX_POINTS))
+            if (pos + 1U + len > REC_MAX - (uint32_t)CM_MAX_POINTS)
             {
                 type = (uint8_t)CM_VALUE_NONE;
             }
@@ -471,10 +476,12 @@ static bool Decode(uint32_t addr, uint16_t length, RessSnapshot_t *out)
         if (!Read(names, &dev, sizeof(dev))) return false;
         names += sizeof(dev);
         CM_DeviceSnapshot_t *d = &out->modbus.devices[slot];
-        d->configured = d->enabled = dev.enabled != 0U;
+        d->enabled = dev.enabled != 0U;
         if (!d->enabled) continue;
-        if (dev.count > CM_MAX_POINTS) return false;
+        if (dev.count > CM_MAX_DEVICE_POINTS ||
+            (uint32_t)out->modbus.point_count + dev.count > CM_MAX_POINTS) return false;
         out->modbus.device_count++;
+        d->first_point = out->modbus.point_count;
         d->online = (h.online_mask & (1U << slot)) != 0U;
         memcpy(d->device_key, dev.key, sizeof(d->device_key));
         d->point_count = dev.count;
@@ -484,17 +491,16 @@ static bool Decode(uint32_t addr, uint16_t length, RessSnapshot_t *out)
             LayoutPoint_t pt;
             if (!Read(names, &pt, sizeof(pt))) return false;
             names += sizeof(pt);
-            d->points[i].enabled = d->points[i].publish = true;
-            memcpy(d->points[i].key, pt.key, sizeof(pt.key));
-            d->points[i].decimals = pt.decimals;
+            CM_SnapshotPoint_t *q = &out->modbus.points[out->modbus.point_count++];
+            memcpy(q->key, pt.key, sizeof(q->key));
+            CM_PointValue_t *v = &q->value;
+            v->decimals = pt.decimals;
 
             if (pos >= length) return false;
             uint8_t type = s_buf[pos++];
-            CM_PointValue_t *v = &d->values[i];
             if (type == (uint8_t)CM_VALUE_NONE) continue;
             v->valid = true;
             v->type = (CM_ValueType_t)type;
-            v->decimals = pt.decimals;
             if (type == (uint8_t)CM_VALUE_TEXT)
             {
                 if (pos >= length) return false;

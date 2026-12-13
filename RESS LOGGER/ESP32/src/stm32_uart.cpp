@@ -24,7 +24,7 @@ static uint32_t s_stm_resets = 0;
 static bool s_stm_waiting = false;
 static uint32_t s_stm_status_ms = 0;  /* last $ACK,STAT; 0 = never */
 
-static GenericDeviceTelemetry s_live[MODBUS_DEVICE_SLOTS];
+static GenericTable s_live;
 static uint32_t s_live_ms = 0;       /* when s_live was filled; 0 = never */
 static uint32_t s_live_req_ms = 0;
 static bool s_in_live = false;       /* between DATA,LIVE and DATA,LIVEEND */
@@ -41,13 +41,13 @@ uint8_t STM32UARTBridge::calcChecksum(const char *payload) {
     return xor_sum;
 }
 
-static bool sendFrame(const char *payload) {
+static bool sendFrame(const char *payload, bool echo = true) {
     uint8_t chk = STM32UARTBridge::calcChecksum(payload);
     char buf[256];
     int n = snprintf(buf, sizeof(buf), "$%s*%02X\r\n", payload, chk);
     if (n > 0 && (size_t)n < sizeof(buf)) {
         Serial1.write((const uint8_t *)buf, n);
-        Serial.printf("[STM32-TX] %s", buf);
+        if (echo) Serial.printf("[STM32-TX] %s", buf);
         return true;
     }
     return false;
@@ -55,10 +55,11 @@ static bool sendFrame(const char *payload) {
 
 static bool sendConfigFrameAndWait(const char *payload, const char *expectedAck) {
     /* Stop-and-wait flow control keeps an active Modbus poll from causing the
-     * STM32's UART ring to overflow during a large 2 x 48-point update. */
+     * STM32's UART ring to overflow during a large update. */
     STM32UARTBridge::process();
     uint32_t before = s_config_ack_counter;
-    if (!sendFrame(payload)) return false;
+    /* Up to 256 point lines: printing them would slow the transfer. */
+    if (!sendFrame(payload, strncmp(payload, "CMD,CFGPT", 9) != 0)) return false;
     uint32_t started = millis();
     while (millis() - started < 1500UL) {
         STM32UARTBridge::process();
@@ -94,7 +95,7 @@ void STM32UARTBridge::init() {
     /* A snapshot is one burst of a line per point (several KB). The default
      * 256-byte buffer overflows whenever the loop is busy for a few tens of ms,
      * which loses values or the whole snapshot. Must be set before begin(). */
-    Serial1.setRxBufferSize(8192);
+    Serial1.setRxBufferSize(24576);
     Serial1.begin(STM32_BAUD_RATE, SERIAL_8N1, STM32_RX_PIN, STM32_TX_PIN);
     Serial.printf("[STM32] UART link initialized on RX=%d, TX=%d @ %d baud\r\n",
                   STM32_RX_PIN, STM32_TX_PIN, STM32_BAUD_RATE);
@@ -158,15 +159,17 @@ bool STM32UARTBridge::sendModbusConfig(const ModbusSystemConfig &config) {
 
     for (uint8_t slot = 0; slot < MODBUS_DEVICE_SLOTS; ++slot) {
         const ModbusDeviceConfig &d = config.devices[slot];
+        /* A disabled slot needs no points on the STM32. */
+        const uint8_t count = d.enabled ? d.point_count : 0;
         snprintf(payload, sizeof(payload), "CMD,CFGDEV,%lu,%u,%u,%s,%u,%lu,%u,%lu,%lu,%u,%u",
                  (unsigned long)config.revision, (unsigned)slot, d.enabled ? 1U : 0U,
                  d.device_key, (unsigned)d.slave_id, (unsigned long)d.baud_rate,
                  (unsigned)d.serial_format, (unsigned long)d.poll_interval_ms,
-                 (unsigned long)d.offline_retry_ms, (unsigned)d.point_count, (unsigned)d.channel);
+                 (unsigned long)d.offline_retry_ms, (unsigned)count, (unsigned)d.channel);
         if (!sendConfigFrameAndWait(payload, "CFGDEV")) return false;
 
-        for (uint8_t i = 0; i < d.point_count; ++i) {
-            const ModbusPointConfig &p = d.points[i];
+        for (uint8_t i = 0; i < count; ++i) {
+            const ModbusPointConfig &p = config.points[d.first_point + i];
             snprintf(payload, sizeof(payload),
                      "CMD,CFGPT,%lu,%u,%u,%u,%u,%s,%u,%u,%u,%u,%.7g,%.7g,%u,%u,%u,%d,%d,%d,%d",
                      (unsigned long)config.revision, (unsigned)slot, (unsigned)i,
@@ -378,7 +381,8 @@ void STM32UARTBridge::handleLine(char *line) {
 
     /* Live-view lines repeat every few seconds: keep them off the console. */
     if (strncmp(line, "DATA,BEGIN", 10) == 0) s_in_live = false;
-    if (!s_in_live && strncmp(line, "DATA,LIVE", 9) != 0 && strncmp(line, "ACK,STAT", 8) != 0) {
+    if (!s_in_live && strncmp(line, "DATA,LIVE", 9) != 0 && strncmp(line, "ACK,STAT", 8) != 0 &&
+        strncmp(line, "DATA,VAL", 8) != 0 && strncmp(line, "ACK,CFGPT", 9) != 0) {
         Serial.printf("[STM32-RX] %s\r\n", line);
     }
 
@@ -409,7 +413,7 @@ void STM32UARTBridge::handleLine(char *line) {
             s_in_live = true;
         } else if (strcmp(tokens[1], "LIVEEND") == 0) {
             if (s_in_live) {
-                memcpy(s_live, s_current_snap.modbus, sizeof(s_live));
+                s_live = s_current_snap.modbus;
                 s_live_ms = millis() | 1U;
                 s_in_live = false;
                 memset(&s_current_snap, 0, sizeof(s_current_snap));
@@ -417,7 +421,9 @@ void STM32UARTBridge::handleLine(char *line) {
         } else if (strcmp(tokens[1], "DEV") == 0 && count >= 6) {
             uint8_t slot = static_cast<uint8_t>(atoi(tokens[3]));
             if (slot < MODBUS_DEVICE_SLOTS) {
-                GenericDeviceTelemetry &d = s_current_snap.modbus[slot];
+                GenericDeviceTelemetry &d = s_current_snap.modbus.devices[slot];
+                d.first_point = s_current_snap.modbus.point_count;
+                d.point_count = 0;
                 d.enabled = true;
                 d.online = atoi(tokens[5]) != 0;
                 strlcpy(d.device_key, tokens[4], sizeof(d.device_key));
@@ -425,9 +431,13 @@ void STM32UARTBridge::handleLine(char *line) {
         } else if (strcmp(tokens[1], "VAL") == 0 && count >= 7) {
             uint8_t slot = static_cast<uint8_t>(atoi(tokens[3]));
             if (slot < MODBUS_DEVICE_SLOTS) {
-                GenericDeviceTelemetry &d = s_current_snap.modbus[slot];
-                if (d.point_count < MODBUS_MAX_POINTS) {
-                    GenericPointTelemetry &v = d.points[d.point_count++];
+                GenericTable &table = s_current_snap.modbus;
+                GenericDeviceTelemetry &d = table.devices[slot];
+                /* Values follow their DEV line. Without it they are dropped. */
+                if (d.enabled && d.first_point + d.point_count == table.point_count &&
+                    d.point_count < MODBUS_MAX_POINTS && table.point_count < MODBUS_TOTAL_POINTS) {
+                    d.point_count++;
+                    GenericPointTelemetry &v = table.points[table.point_count++];
                     memset(&v, 0, sizeof(v));
                     v.valid = true;
                     strlcpy(v.key, tokens[4], sizeof(v.key));
@@ -457,6 +467,13 @@ void STM32UARTBridge::handleLine(char *line) {
             parseInverter(s_current_snap.sungrow, tokens, count);
         } else if (strcmp(tokens[1], "RELAY") == 0) {
             parseRelay(tokens, count);
+        } else if (strcmp(tokens[1], "END") == 0 && count >= 4 &&
+                   strtoul(tokens[3], nullptr, 10) != s_current_snap.modbus.point_count) {
+            /* Lines were lost on the way: ask for the record again. */
+            Serial.printf("[STM32-RX] Incomplete record: %u of %s values\r\n",
+                          (unsigned)s_current_snap.modbus.point_count, tokens[3]);
+            STM32UARTBridge::sendAckTelemetry(strtoul(tokens[2], nullptr, 10), false);
+            memset(&s_current_snap, 0, sizeof(s_current_snap));
         } else if (strcmp(tokens[1], "END") == 0) {
             s_current_snap.complete = true;
             s_current_snap.received_tick = millis();
@@ -541,8 +558,8 @@ void STM32UARTBridge::requestLive() {
     sendStatus("REQ,LIVE");  // repeats while the page is open: not logged
 }
 
-const GenericDeviceTelemetry *STM32UARTBridge::getLiveDevices() {
-    return (s_live_ms != 0 && millis() - s_live_ms < 10000UL) ? s_live : nullptr;
+const GenericTable *STM32UARTBridge::getLiveDevices() {
+    return (s_live_ms != 0 && millis() - s_live_ms < 10000UL) ? &s_live : nullptr;
 }
 
 void STM32UARTBridge::process() {

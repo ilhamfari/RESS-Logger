@@ -17,10 +17,8 @@ typedef struct
 
 typedef struct
 {
-    CM_DeviceConfig_t config;
-    CM_PointValue_t values[CM_MAX_POINTS];
     ModbusDevice_t bus_device;
-    CM_ReadPlan_t plans[CM_MAX_READ_PLANS];
+    uint16_t first_plan;
     uint8_t plan_count;
     bool registered;
 } CM_RuntimeDevice_t;
@@ -28,15 +26,28 @@ typedef struct
 typedef struct
 {
     uint32_t revision;
+    uint16_t point_count;                 /* points reserved so far */
     bool device_received[CM_MAX_DEVICES];
-    bool point_received[CM_MAX_DEVICES][CM_MAX_POINTS];
+    bool point_received[CM_MAX_POINTS];
     CM_DeviceConfig_t devices[CM_MAX_DEVICES];
+    CM_PointConfig_t points[CM_MAX_POINTS];
 } CM_Staging_t;
 
+/* The active setup: device headers plus one pool of points, values and read
+ * plans. A device owns points[first_point .. first_point + point_count). */
+static CM_DeviceConfig_t s_config[CM_MAX_DEVICES];
+static CM_PointConfig_t s_points[CM_MAX_POINTS];
+static CM_PointValue_t s_values[CM_MAX_POINTS];
+static CM_ReadPlan_t s_plans[CM_MAX_POINTS];   /* at most one per point */
+static uint16_t s_point_count;
 static CM_RuntimeDevice_t s_runtime[CM_MAX_DEVICES];
 static CM_Staging_t s_staging;
 static uint32_t s_revision;
 static bool s_stage_active;
+static uint32_t s_stage_tick;
+
+/* A transfer that stops half way must not keep polling paused. */
+#define CM_STAGE_IDLE_MS 3000UL
 
 _Static_assert((int)CM_DATA_U16 == (int)MBC_T_U16 && (int)CM_DATA_ASCII == (int)MBC_T_ASCII &&
                (int)CM_DATA_U32_BADC == (int)MBC_T_U32_BADC && (int)CM_DATA_FLOAT_DCBA == (int)MBC_T_F32_DCBA &&
@@ -76,7 +87,8 @@ static void SetReason(char *reason, uint16_t cap, const char *text)
     if (reason != NULL && cap > 0U) snprintf(reason, cap, "%s", text);
 }
 
-static bool ValidateDevice(const CM_DeviceConfig_t *d, char *reason, uint16_t cap)
+static bool ValidateDevice(const CM_DeviceConfig_t *d, const CM_PointConfig_t *points,
+                           char *reason, uint16_t cap)
 {
     if (!d->enabled) return true;
     if (!KeyValid(d->device_key)) { SetReason(reason, cap, "invalid device key"); return false; }
@@ -85,12 +97,12 @@ static bool ValidateDevice(const CM_DeviceConfig_t *d, char *reason, uint16_t ca
     if (d->baud_rate < 1200U || d->baud_rate > 115200U) { SetReason(reason, cap, "unsupported baud rate"); return false; }
     if (d->format > MB_FMT_8E1) { SetReason(reason, cap, "invalid serial format"); return false; }
     if (d->poll_interval_ms < 100U) { SetReason(reason, cap, "poll interval below 100 ms"); return false; }
-    if (d->point_count == 0U || d->point_count > CM_MAX_POINTS) { SetReason(reason, cap, "invalid point count"); return false; }
+    if (d->point_count == 0U || d->point_count > CM_MAX_DEVICE_POINTS) { SetReason(reason, cap, "invalid point count"); return false; }
 
     uint8_t enabled_points = 0U;
     for (uint8_t i = 0U; i < d->point_count; i++)
     {
-        const CM_PointConfig_t *p = &d->points[i];
+        const CM_PointConfig_t *p = &points[i];
         if (!p->enabled) continue;
         enabled_points++;
         if (p->publish && !KeyValid(p->key)) { SetReason(reason, cap, "invalid point key"); return false; }
@@ -131,8 +143,8 @@ static bool ValidateDevice(const CM_DeviceConfig_t *d, char *reason, uint16_t ca
         {
             for (uint8_t j = 0U; j < i; j++)
             {
-                if (d->points[j].enabled && d->points[j].publish &&
-                    strcmp(p->key, d->points[j].key) == 0)
+                if (points[j].enabled && points[j].publish &&
+                    strcmp(p->key, points[j].key) == 0)
                 {
                     SetReason(reason, cap, "duplicate point key"); return false;
                 }
@@ -145,12 +157,12 @@ static bool ValidateDevice(const CM_DeviceConfig_t *d, char *reason, uint16_t ca
 
 static void AddRange(CM_RuntimeDevice_t *r, uint8_t fc, uint16_t start, uint16_t end)
 {
-    if (end <= start || (uint16_t)(end - start) > (uint16_t)CM_MAX_READ_REGS ||
-        r->plan_count >= CM_MAX_READ_PLANS) return;
+    if (end <= start || (uint16_t)(end - start) > (uint16_t)CM_MAX_READ_REGS) return;
+    CM_ReadPlan_t *plans = &s_plans[r->first_plan];
 
     for (uint8_t i = 0U; i < r->plan_count; i++)
     {
-        CM_ReadPlan_t *q = &r->plans[i];
+        CM_ReadPlan_t *q = &plans[i];
         uint16_t q_end = (uint16_t)(q->start + q->count);
         if (q->function_code != fc || end < q->start || start > q_end) continue;
         uint16_t merged_start = start < q->start ? start : q->start;
@@ -163,18 +175,24 @@ static void AddRange(CM_RuntimeDevice_t *r, uint8_t fc, uint16_t start, uint16_t
         }
     }
 
-    CM_ReadPlan_t *q = &r->plans[r->plan_count++];
+    if ((uint32_t)r->first_plan + r->plan_count >= CM_MAX_POINTS) return;
+    CM_ReadPlan_t *q = &plans[r->plan_count++];
     q->function_code = fc;
     q->start = start;
     q->count = (uint8_t)(end - start);
 }
 
-static void CompilePlans(CM_RuntimeDevice_t *r)
+static void CompilePlans(uint8_t slot, uint16_t first_plan)
 {
+    CM_RuntimeDevice_t *r = &s_runtime[slot];
+    const CM_DeviceConfig_t *d = &s_config[slot];
+    r->first_plan = first_plan;
     r->plan_count = 0U;
-    for (uint8_t i = 0U; i < r->config.point_count; i++)
+    if (!d->enabled) return;
+
+    for (uint8_t i = 0U; i < d->point_count; i++)
     {
-        const CM_PointConfig_t *p = &r->config.points[i];
+        const CM_PointConfig_t *p = &s_points[d->first_point + i];
         if (!p->enabled || IsDerived(p)) continue;
         uint16_t start = p->address;
         uint16_t end = (uint16_t)(p->address + p->register_count);
@@ -193,6 +211,7 @@ static void CompilePlans(CM_RuntimeDevice_t *r)
     }
 
     /* A second merge pass joins ranges that became adjacent after insertion. */
+    CM_ReadPlan_t *plans = &s_plans[r->first_plan];
     bool changed;
     do
     {
@@ -201,7 +220,7 @@ static void CompilePlans(CM_RuntimeDevice_t *r)
         {
             for (uint8_t j = (uint8_t)(i + 1U); j < r->plan_count; j++)
             {
-                CM_ReadPlan_t *a = &r->plans[i], *b = &r->plans[j];
+                CM_ReadPlan_t *a = &plans[i], *b = &plans[j];
                 uint16_t ae = (uint16_t)(a->start + a->count);
                 uint16_t be = (uint16_t)(b->start + b->count);
                 uint16_t lo = a->start < b->start ? a->start : b->start;
@@ -210,7 +229,7 @@ static void CompilePlans(CM_RuntimeDevice_t *r)
                     (uint16_t)(hi - lo) <= (uint16_t)CM_MAX_READ_REGS)
                 {
                     a->start = lo; a->count = (uint8_t)(hi - lo);
-                    r->plans[j] = r->plans[--r->plan_count];
+                    plans[j] = plans[--r->plan_count];
                     changed = true;
                     break;
                 }
@@ -334,75 +353,83 @@ static bool DecodePoint(const CM_PointConfig_t *p, const CM_ReadPlan_t *plan,
     return true;
 }
 
-static void DecodeDerived(CM_RuntimeDevice_t *r)
+static void DecodeDerived(uint8_t slot)
 {
-    for (uint8_t i = 0U; i < r->config.point_count; i++)
+    const CM_DeviceConfig_t *d = &s_config[slot];
+    const CM_PointConfig_t *points = &s_points[d->first_point];
+    CM_PointValue_t *values = &s_values[d->first_point];
+    for (uint8_t i = 0U; i < d->point_count; i++)
     {
-        const CM_PointConfig_t *p = &r->config.points[i];
+        const CM_PointConfig_t *p = &points[i];
         if (!p->enabled || !IsDerived(p)) continue;
         float a, b, c = 0.0f;
-        if (!NumericValue(&r->values[(uint8_t)p->source_a], &a) ||
-            !NumericValue(&r->values[(uint8_t)p->source_b], &b)) continue;
+        if (!NumericValue(&values[(uint8_t)p->source_a], &a) ||
+            !NumericValue(&values[(uint8_t)p->source_b], &b)) continue;
         if (p->transform == CM_TRANSFORM_AVERAGE3 &&
-            !NumericValue(&r->values[(uint8_t)p->source_c], &c)) continue;
+            !NumericValue(&values[(uint8_t)p->source_c], &c)) continue;
         float value = p->transform == CM_TRANSFORM_MULTIPLY ? a * b :
                       p->transform == CM_TRANSFORM_ADD ? a + b : (a + b + c) / 3.0f;
         if (!isfinite(value)) continue;
-        r->values[i].valid = true;
-        r->values[i].type = CM_VALUE_FLOAT;
-        r->values[i].decimals = p->decimals;
-        r->values[i].value.real = value * p->scale + p->offset;
+        values[i].valid = true;
+        values[i].type = CM_VALUE_FLOAT;
+        values[i].decimals = p->decimals;
+        values[i].value.real = value * p->scale + p->offset;
     }
 }
 
-static CM_RuntimeDevice_t *RuntimeFromBus(const ModbusDevice_t *dev)
+static int SlotFromBus(const ModbusDevice_t *dev)
 {
     for (uint8_t i = 0U; i < CM_MAX_DEVICES; i++)
-        if (&s_runtime[i].bus_device == dev) return &s_runtime[i];
-    return NULL;
+        if (&s_runtime[i].bus_device == dev) return (int)i;
+    return -1;
 }
 
 static bool PollConfiguredDevice(const ModbusDevice_t *dev)
 {
-    CM_RuntimeDevice_t *r = RuntimeFromBus(dev);
-    if (r == NULL) return false;
-    memset(r->values, 0, sizeof(r->values));
+    int slot = SlotFromBus(dev);
+    if (slot < 0) return false;
+    const CM_DeviceConfig_t *d = &s_config[slot];
+    const CM_RuntimeDevice_t *r = &s_runtime[slot];
+    CM_PointValue_t *values = &s_values[d->first_point];
+    memset(values, 0, (size_t)d->point_count * sizeof(*values));
     bool any = false;
     uint8_t raw[2U * CM_MAX_READ_REGS];
 
     for (uint8_t i = 0U; i < r->plan_count; i++)
     {
-        const CM_ReadPlan_t *plan = &r->plans[i];
+        const CM_ReadPlan_t *plan = &s_plans[r->first_plan + i];
         uint8_t exc = 0U;
         ModbusStatus_t st = Modbus_ReadRegisters(dev->slave_id, plan->function_code,
                                                   plan->start, plan->count, raw, &exc);
         if (st != MB_OK)
         {
-            RESS_LOG("CM", "%s FC%02u %u+%u failed: %s", dev->name,
+            RESS_LOG("CM", "%s FC%02u %u+%u failed: %s", d->device_key,
                      (unsigned)plan->function_code, (unsigned)plan->start,
                      (unsigned)plan->count, Modbus_StatusStr(st));
             if (st == MB_ERR_TIMEOUT || st == MB_ERR_UART) break;
             continue;
         }
         any = true;
-        for (uint8_t p = 0U; p < r->config.point_count; p++)
+        for (uint8_t p = 0U; p < d->point_count; p++)
         {
-            const CM_PointConfig_t *cfg = &r->config.points[p];
-            if (cfg->enabled && !IsDerived(cfg) && !r->values[p].valid)
-                (void)DecodePoint(cfg, plan, raw, &r->values[p]);
+            const CM_PointConfig_t *cfg = &s_points[d->first_point + p];
+            if (cfg->enabled && !IsDerived(cfg) && !values[p].valid)
+                (void)DecodePoint(cfg, plan, raw, &values[p]);
         }
     }
-    DecodeDerived(r);
+    DecodeDerived((uint8_t)slot);
     return any;
 }
 
 void CM_Init(void)
 {
     memset(s_runtime, 0, sizeof(s_runtime));
+    memset(s_config, 0, sizeof(s_config));
     memset(&s_staging, 0, sizeof(s_staging));
+    s_point_count = 0U;
     s_revision = 0U;
     s_stage_active = false;
-    RESS_LOG("CM", "runtime Modbus ready: %u device slots, %u points each",
+    RESS_LOG("CM", "runtime Modbus ready: %u device slots, %u points in total",
              (unsigned)CM_MAX_DEVICES, (unsigned)CM_MAX_POINTS);
 }
 
@@ -411,16 +438,26 @@ bool CM_StageBegin(uint32_t revision)
     memset(&s_staging, 0, sizeof(s_staging));
     s_staging.revision = revision;
     s_stage_active = true;
+    s_stage_tick = HAL_GetTick();
     return true;
+}
+
+bool CM_ConfigBusy(void)
+{
+    return s_stage_active && HAL_GetTick() - s_stage_tick < CM_STAGE_IDLE_MS;
 }
 
 bool CM_StageDevice(uint32_t revision, uint8_t slot, const CM_DeviceConfig_t *device)
 {
-    if (!s_stage_active || revision != s_staging.revision || slot >= CM_MAX_DEVICES || device == NULL)
-        return false;
+    if (!s_stage_active || revision != s_staging.revision || slot >= CM_MAX_DEVICES ||
+        device == NULL || s_staging.device_received[slot] ||
+        device->point_count > CM_MAX_DEVICE_POINTS ||
+        (uint32_t)s_staging.point_count + device->point_count > CM_MAX_POINTS) return false;
     s_staging.devices[slot] = *device;
-    memset(s_staging.devices[slot].points, 0, sizeof(s_staging.devices[slot].points));
+    s_staging.devices[slot].first_point = s_staging.point_count;
+    s_staging.point_count = (uint16_t)(s_staging.point_count + device->point_count);
     s_staging.device_received[slot] = true;
+    s_stage_tick = HAL_GetTick();
     return true;
 }
 
@@ -428,32 +465,39 @@ bool CM_StagePoint(uint32_t revision, uint8_t slot, uint8_t index,
                    const CM_PointConfig_t *point)
 {
     if (!s_stage_active || revision != s_staging.revision || slot >= CM_MAX_DEVICES ||
-        index >= CM_MAX_POINTS || point == NULL || !s_staging.device_received[slot]) return false;
-    s_staging.devices[slot].points[index] = *point;
-    s_staging.point_received[slot][index] = true;
-    if (s_staging.devices[slot].point_count <= index)
-        s_staging.devices[slot].point_count = (uint8_t)(index + 1U);
+        point == NULL || !s_staging.device_received[slot] ||
+        index >= s_staging.devices[slot].point_count) return false;
+    uint16_t at = (uint16_t)(s_staging.devices[slot].first_point + index);
+    s_staging.points[at] = *point;
+    s_staging.point_received[at] = true;
+    s_stage_tick = HAL_GetTick();
     return true;
 }
 
-CM_DeviceConfig_t *CM_StageSlot(uint8_t slot)
-{
-    return (s_stage_active && slot < CM_MAX_DEVICES) ? &s_staging.devices[slot] : NULL;
-}
+CM_DeviceConfig_t *CM_StageDevices(void) { return s_staging.devices; }
+CM_PointConfig_t *CM_StagePoints(void) { return s_staging.points; }
 
-bool CM_StageSlotDone(uint8_t slot)
+bool CM_StageLoaded(uint16_t point_count)
 {
-    if (!s_stage_active || slot >= CM_MAX_DEVICES ||
-        s_staging.devices[slot].point_count > CM_MAX_POINTS) return false;
-    s_staging.device_received[slot] = true;
-    for (uint8_t i = 0U; i < s_staging.devices[slot].point_count; i++)
-        s_staging.point_received[slot][i] = true;
+    if (!s_stage_active || point_count > CM_MAX_POINTS) return false;
+    for (uint8_t i = 0U; i < CM_MAX_DEVICES; i++)
+    {
+        const CM_DeviceConfig_t *d = &s_staging.devices[i];
+        if (d->point_count > CM_MAX_DEVICE_POINTS ||
+            (uint32_t)d->first_point + d->point_count > point_count) return false;
+        s_staging.device_received[i] = true;
+    }
+    for (uint16_t p = 0U; p < point_count; p++) s_staging.point_received[p] = true;
+    s_staging.point_count = point_count;
     return true;
 }
 
-const CM_DeviceConfig_t *CM_GetDeviceConfig(uint8_t slot)
+const CM_DeviceConfig_t *CM_GetDevices(void) { return s_config; }
+
+const CM_PointConfig_t *CM_GetPoints(uint16_t *count)
 {
-    return slot < CM_MAX_DEVICES ? &s_runtime[slot].config : NULL;
+    if (count != NULL) *count = s_point_count;
+    return s_points;
 }
 
 bool CM_StageCommit(uint32_t revision, char *reason, uint16_t reason_size)
@@ -465,19 +509,20 @@ bool CM_StageCommit(uint32_t revision, char *reason, uint16_t reason_size)
     uint8_t enabled = 0U;
     for (uint8_t i = 0U; i < CM_MAX_DEVICES; i++)
     {
+        const CM_DeviceConfig_t *d = &s_staging.devices[i];
         if (!s_staging.device_received[i])
         {
             SetReason(reason, reason_size, "missing device slot"); return false;
         }
-        for (uint8_t p = 0U; p < s_staging.devices[i].point_count; p++)
+        for (uint8_t p = 0U; p < d->point_count; p++)
         {
-            if (!s_staging.point_received[i][p])
+            if (!s_staging.point_received[d->first_point + p])
             {
                 SetReason(reason, reason_size, "incomplete point table"); return false;
             }
         }
-        if (!ValidateDevice(&s_staging.devices[i], reason, reason_size)) return false;
-        if (s_staging.devices[i].enabled) enabled++;
+        if (!ValidateDevice(d, &s_staging.points[d->first_point], reason, reason_size)) return false;
+        if (d->enabled) enabled++;
     }
     if (enabled == 0U) { SetReason(reason, reason_size, "enable at least one device"); return false; }
     for (uint8_t a = 0U; a < CM_MAX_DEVICES; a++)
@@ -492,32 +537,43 @@ bool CM_StageCommit(uint32_t revision, char *reason, uint16_t reason_size)
         }
     }
 
+    memcpy(s_config, s_staging.devices, sizeof(s_config));
+    memcpy(s_points, s_staging.points, sizeof(s_points));
+    s_point_count = s_staging.point_count;
+    memset(s_values, 0, sizeof(s_values));
+
+    static const char *const names[CM_MAX_DEVICES] = {
+        "DEVICE1", "DEVICE2", "DEVICE3", "DEVICE4", "DEVICE5", "DEVICE6", "DEVICE7", "DEVICE8",
+        "DEVICE9", "DEVICE10", "DEVICE11", "DEVICE12", "DEVICE13", "DEVICE14", "DEVICE15",
+        "DEVICE16" };
+    uint16_t plan = 0U;
     for (uint8_t i = 0U; i < CM_MAX_DEVICES; i++)
     {
         CM_RuntimeDevice_t *r = &s_runtime[i];
-        r->config = s_staging.devices[i];
-        memset(r->values, 0, sizeof(r->values));
-        CompilePlans(r);
+        const CM_DeviceConfig_t *d = &s_config[i];
+        CompilePlans(i, plan);
+        plan = (uint16_t)(plan + r->plan_count);
         if (!r->registered)
         {
+            if (!d->enabled) continue; /* never used: nothing to poll */
             memset(&r->bus_device, 0, sizeof(r->bus_device));
-            static const char *const names[CM_MAX_DEVICES] = { "DEVICE1", "DEVICE2", "DEVICE3" };
             r->bus_device.name = names[i];
             r->bus_device.poll = PollConfiguredDevice;
+            r->bus_device.channel = d->channel;
             if (!Modbus_RegisterDevice(&r->bus_device))
             {
                 SetReason(reason, reason_size, "Modbus device table full"); return false;
             }
             r->registered = true;
         }
-        r->bus_device.slave_id = r->config.slave_id;
-        r->bus_device.channel = r->config.channel;
-        r->bus_device.baud_rate = r->config.baud_rate;
+        r->bus_device.slave_id = d->slave_id;
+        r->bus_device.channel = d->channel;
+        r->bus_device.baud_rate = d->baud_rate;
         r->bus_device.dev_type = DEVICE_TYPE_POWER_METER;
-        r->bus_device.format = r->config.format;
-        r->bus_device.poll_interval_ms = r->config.poll_interval_ms;
-        r->bus_device.offline_retry_ms = r->config.offline_retry_ms;
-        r->bus_device.enabled = r->config.enabled;
+        r->bus_device.format = d->format;
+        r->bus_device.poll_interval_ms = d->poll_interval_ms;
+        r->bus_device.offline_retry_ms = d->offline_retry_ms;
+        r->bus_device.enabled = d->enabled;
         r->bus_device.has_polled = false;
         r->bus_device.is_online = false;
         r->bus_device.fail_streak = 0U;
@@ -525,8 +581,9 @@ bool CM_StageCommit(uint32_t revision, char *reason, uint16_t reason_size)
     s_revision = revision;
     s_stage_active = false;
     SetReason(reason, reason_size, "OK");
-    RESS_LOG("CM", "configuration revision %lu active (%u device%s)",
-             (unsigned long)s_revision, (unsigned)enabled, enabled == 1U ? "" : "s");
+    RESS_LOG("CM", "configuration revision %lu active (%u device%s, %u points)",
+             (unsigned long)s_revision, (unsigned)enabled, enabled == 1U ? "" : "s",
+             (unsigned)s_point_count);
     return true;
 }
 
@@ -535,7 +592,7 @@ uint32_t CM_GetRevision(void) { return s_revision; }
 uint8_t CM_GetEnabledDeviceCount(void)
 {
     uint8_t n = 0U;
-    for (uint8_t i = 0U; i < CM_MAX_DEVICES; i++) if (s_runtime[i].config.enabled) n++;
+    for (uint8_t i = 0U; i < CM_MAX_DEVICES; i++) if (s_config[i].enabled) n++;
     return n;
 }
 
@@ -546,52 +603,63 @@ bool CM_GetSnapshot(CM_Snapshot_t *out)
     out->revision = s_revision;
     for (uint8_t i = 0U; i < CM_MAX_DEVICES; i++)
     {
-        CM_RuntimeDevice_t *r = &s_runtime[i];
+        const CM_DeviceConfig_t *c = &s_config[i];
         CM_DeviceSnapshot_t *d = &out->devices[i];
-        d->configured = r->registered;
-        d->enabled = r->config.enabled;
-        d->online = r->bus_device.is_online;
-        snprintf(d->device_key, sizeof(d->device_key), "%s", r->config.device_key);
-        d->point_count = r->config.point_count;
-        memcpy(d->points, r->config.points, sizeof(d->points));
-        memcpy(d->values, r->values, sizeof(d->values));
-        if (!d->online)
-            for (uint8_t p = 0U; p < d->point_count; p++) d->values[p].valid = false;
-        if (d->enabled) out->device_count++;
+        if (!c->enabled) continue;
+        out->device_count++;
+        d->enabled = true;
+        d->online = s_runtime[i].bus_device.is_online;
+        snprintf(d->device_key, sizeof(d->device_key), "%s", c->device_key);
+        d->first_point = out->point_count;
+
+        for (uint8_t p = 0U; p < c->point_count && out->point_count < CM_MAX_POINTS; p++)
+        {
+            const CM_PointConfig_t *cfg = &s_points[c->first_point + p];
+            if (!cfg->enabled || !cfg->publish) continue;
+            CM_SnapshotPoint_t *q = &out->points[out->point_count++];
+            d->point_count++;
+            memcpy(q->key, cfg->key, sizeof(q->key));
+            q->value = s_values[c->first_point + p];
+            q->value.decimals = cfg->decimals;
+            if (!d->online) q->value.valid = false;
+        }
     }
     return out->device_count > 0U;
 }
 
 bool CM_GetDeviceView(uint8_t slot, CM_DeviceView_t *view)
 {
-    if (view == NULL || slot >= CM_MAX_DEVICES || !s_runtime[slot].config.enabled) return false;
-    const CM_RuntimeDevice_t *r = &s_runtime[slot];
-    view->device_key = r->config.device_key;
-    view->online = r->bus_device.is_online;
-    view->point_count = r->config.point_count;
-    view->points = r->config.points;
-    view->values = r->values;
+    if (view == NULL || slot >= CM_MAX_DEVICES || !s_config[slot].enabled) return false;
+    const CM_DeviceConfig_t *d = &s_config[slot];
+    view->device_key = d->device_key;
+    view->online = s_runtime[slot].bus_device.is_online;
+    view->point_count = d->point_count;
+    view->points = &s_points[d->first_point];
+    view->values = &s_values[d->first_point];
     return true;
 }
 
 bool CM_GetDeviceOnline(uint8_t slot)
 {
-    return slot < CM_MAX_DEVICES && s_runtime[slot].config.enabled &&
+    return slot < CM_MAX_DEVICES && s_config[slot].enabled &&
            s_runtime[slot].bus_device.is_online;
 }
 
 void CM_PrintStatus(void)
 {
-    RESS_LOG("CM", "revision=%lu enabled=%u", (unsigned long)s_revision,
-             (unsigned)CM_GetEnabledDeviceCount());
+    RESS_LOG("CM", "revision=%lu enabled=%u points=%u of %u", (unsigned long)s_revision,
+             (unsigned)CM_GetEnabledDeviceCount(), (unsigned)s_point_count,
+             (unsigned)CM_MAX_POINTS);
     for (uint8_t i = 0U; i < CM_MAX_DEVICES; i++)
     {
-        const CM_RuntimeDevice_t *r = &s_runtime[i];
-        RESS_LOG("CM", "D%u key=%s enabled=%u online=%u slave=%u baud=%lu points=%u plans=%u",
-                 (unsigned)(i + 1U), r->config.device_key, (unsigned)r->config.enabled,
-                 (unsigned)r->bus_device.is_online, (unsigned)r->config.slave_id,
-                 (unsigned long)r->config.baud_rate, (unsigned)r->config.point_count,
-                 (unsigned)r->plan_count);
+        const CM_DeviceConfig_t *d = &s_config[i];
+        if (!d->enabled) continue;
+        HAL_IWDG_Refresh(&hiwdg);
+        RESS_LOG("CM", "D%u key=%s online=%u port=%u slave=%u baud=%lu points=%u reads=%u",
+                 (unsigned)(i + 1U), d->device_key,
+                 (unsigned)s_runtime[i].bus_device.is_online, (unsigned)(d->channel + 1U),
+                 (unsigned)d->slave_id, (unsigned long)d->baud_rate, (unsigned)d->point_count,
+                 (unsigned)s_runtime[i].plan_count);
     }
 }
 
@@ -659,12 +727,14 @@ void CM_InverterControl(uint8_t action, CM_CtrlResult_t *res)
     }
 
     CM_RuntimeDevice_t *r = NULL;
+    const CM_DeviceConfig_t *d = NULL;
     for (uint8_t i = 0U; i < CM_MAX_DEVICES; i++)
     {
-        if (s_runtime[i].registered && s_runtime[i].config.enabled &&
-            strcmp(s_runtime[i].config.device_key, CM_INV_DEVICE_KEY) == 0)
+        if (s_runtime[i].registered && s_config[i].enabled &&
+            strcmp(s_config[i].device_key, CM_INV_DEVICE_KEY) == 0)
         {
             r = &s_runtime[i];
+            d = &s_config[i];
             break;
         }
     }
@@ -675,13 +745,13 @@ void CM_InverterControl(uint8_t action, CM_CtrlResult_t *res)
         return;
     }
 
-    const uint8_t slave = r->config.slave_id;
-    if (!Modbus_SelectChannel(r->config.channel))
+    const uint8_t slave = d->slave_id;
+    if (!Modbus_SelectChannel(d->channel))
     {
         CtrlSet(res, false, "OFFLINE", "NA");
         return;
     }
-    Modbus_SetLineSettings(r->config.baud_rate, r->config.format);
+    Modbus_SetLineSettings(d->baud_rate, d->format);
 
     uint8_t exc = 0U;
     ModbusStatus_t st = Modbus_WriteRegister(slave, reg, 0U, &exc);

@@ -14,6 +14,7 @@ struct SystemConfig {
 
     uint16_t send_interval_min;
     bool goodwe_enabled;
+    int16_t tz_minutes;
 
     char topic_telemetry[128];
     char topic_status[128];

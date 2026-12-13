@@ -108,6 +108,7 @@ void setup() {
 
     // 1. Load Configurations from Flash
     NVSConfigManager::loadConfig(g_cfg);
+    NTPTimeManager::setTimezone(g_cfg.tz_minutes);
     ModbusConfigManager::load(g_modbus_cfg);
     /* Device 1 is owned by the Modbus table; mirror it into the legacy field. */
     g_cfg.goodwe_enabled = g_modbus_cfg.devices[0].enabled;
@@ -118,8 +119,8 @@ void setup() {
     Serial.printf("[CFG] Device 1: %s\r\n", g_cfg.goodwe_enabled ? "ENABLED" : "DISABLED");
     Serial.printf("[CFG] Modbus revision %lu:", (unsigned long)g_modbus_cfg.revision);
     for (uint8_t i = 0; i < MODBUS_DEVICE_SLOTS; ++i) {
-        Serial.printf(" D%u=%s", i + 1U,
-                      g_modbus_cfg.devices[i].enabled ? g_modbus_cfg.devices[i].device_key : "OFF");
+        if (g_modbus_cfg.devices[i].enabled)
+            Serial.printf(" D%u=%s", i + 1U, g_modbus_cfg.devices[i].device_key);
     }
     Serial.println();
 

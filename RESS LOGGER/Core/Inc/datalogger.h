@@ -1,8 +1,8 @@
 /**
   * @file    datalogger.h
-  * @brief   SD card CSV datalogger with persistent store-and-forward.
-  *          Daily CSV files live under 0:/GWLOG2/. Each unsent row also has
-  *          a durable queue record under 0:/GWPEND/ so replay survives reset.
+  * @brief   SD card CSV datalogger: the permanent archive. Daily CSV files
+  *          live under 0:/GWLOG2/. Records waiting to be sent are queued in
+  *          the flash (flash_queue.h).
   */
 
 #ifndef DATALOGGER_H
@@ -22,19 +22,10 @@ void DataLogger_Init(void);
 /** Append one record to the CSV file of each device. Mounts the card if needed. */
 bool DataLogger_WriteCsv(const RessSnapshot_t *snap);
 
-/* The two functions below only drain the SD card queue (GWPEND) left by the
- * previous firmware; new records are queued in the flash (flash_queue.h). */
-bool DataLogger_MarkSent(uint32_t seq);
-
-/** Load the oldest durable unsent snapshot. Returns false when the queue is empty. */
-bool DataLogger_LoadOldestPending(RessSnapshot_t *out);
-
 /** Append a line to GWLOG2/<name> (8.3 name), writing the header first if new. */
 bool DataLogger_AppendLine(const char *name, const char *header, const char *line);
 
 uint32_t DataLogger_GetRowsWritten(void);
-uint32_t DataLogger_GetRowsSent(void);
-uint8_t  DataLogger_GetPendingCount(void);
 bool     DataLogger_IsMounted(void);
 
 /** Probe the card now, (re)mounting if needed. Reports/clears the SD health error itself. */

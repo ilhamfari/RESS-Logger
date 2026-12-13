@@ -82,7 +82,7 @@ static void Print_I2CScan(void)
         { AT24C256_ADDR >> 1, "AT24C256 (EEPROM)"  },
     };
 
-    /* I2C1 is normally initialized at boot for the one-shot RTC probe.  Keep
+    /* I2C1 is normally initialized at boot for the RTC.  Keep
      * this guard so CHECK also works after a peripheral-level reset. */
     if (hi2c1.Instance != I2C1 || hi2c1.State == HAL_I2C_STATE_RESET)
     {
@@ -194,7 +194,12 @@ static void Report_Time(void)
     printf("\r\n[2] TIME INFO:\r\n");
     if (valid)
     {
-        printf("  Current Time      : %04u-%02u-%02u %02u:%02u:%02u UTC\r\n", (unsigned)t.year, (unsigned)t.month,
+        DS3231_Time_t local;
+        (void)RESS_App_GetLocalTime(&local);
+        printf("  Current Time      : %04u-%02u-%02u %02u:%02u:%02u UTC%s\r\n", (unsigned)local.year,
+               (unsigned)local.month, (unsigned)local.date, (unsigned)local.hour,
+               (unsigned)local.minute, (unsigned)local.second, RESS_App_TimezoneText());
+        printf("  UTC Time          : %04u-%02u-%02u %02u:%02u:%02u\r\n", (unsigned)t.year, (unsigned)t.month,
                (unsigned)t.date, (unsigned)t.hour, (unsigned)t.minute, (unsigned)t.second);
     }
     else
@@ -212,7 +217,7 @@ static void Report_Time(void)
     }
     else if (src == TIME_SRC_RTC)
     {
-        printf("  Time Status       : VALID (RTC fallback, boot age %lu s)\r\n", (unsigned long)age_s);
+        printf("  Time Status       : VALID (from the RTC, read %lu s ago; no NTP lately)\r\n", (unsigned long)age_s);
     }
     else
     {
@@ -362,7 +367,7 @@ static void Cmd_Help(void)
     printf("  INV    -- latest GoodWe inverter values\r\n");
     printf("  RELAY n s -- set relay n (1..2) to s (0/1)\r\n");
     printf("  LOG    -- record one row now\r\n");
-    printf("  SETTIME YYYY-MM-DD HH:MM:SS -- set the clock manually (normally from ESP32 NTP)\r\n");
+    printf("  SETTIME YYYY-MM-DD HH:MM:SS -- set the clock in local time (normally from ESP32 NTP)\r\n");
     printf("  MB n hex -- raw Modbus request on RS485 channel n (1..3), CRC added automatically\r\n");
     printf("  MBTEST -- run the built-in Modbus CRC/conversion self-test\r\n");
     printf("  ERR    -- active error codes and history (ERR CLEAR resets them)\r\n");
@@ -469,7 +474,7 @@ static void Dispatch(char *line)
         unsigned y, mo, d, h, mi, s;
         if (sscanf(line + 7, "%u-%u-%u %u:%u:%u", &y, &mo, &d, &h, &mi, &s) == 6)
         {
-            (void)RESS_App_SetTime((uint16_t)y, (uint8_t)mo, (uint8_t)d, (uint8_t)h, (uint8_t)mi, (uint8_t)s);
+            (void)RESS_App_SetLocalTime((uint16_t)y, (uint8_t)mo, (uint8_t)d, (uint8_t)h, (uint8_t)mi, (uint8_t)s);
         }
         else
         {

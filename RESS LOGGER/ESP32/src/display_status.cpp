@@ -63,10 +63,10 @@ void DisplayStatus::process() {
 
     uint32_t epoch = NTPTimeManager::getEpochSeconds();
     if (epoch >= MIN_VALID_EPOCH) {
-        time_t raw = (time_t)epoch;
-        struct tm utc;
-        gmtime_r(&raw, &utc);
-        snprintf(lines[3], sizeof(lines[3]), "Clock %02d:%02d:%02d", utc.tm_hour, utc.tm_min, utc.tm_sec);
+        time_t raw = (time_t)epoch + NTPTimeManager::getTimezone() * 60;
+        struct tm local;
+        gmtime_r(&raw, &local);
+        snprintf(lines[3], sizeof(lines[3]), "Clock %02d:%02d:%02d", local.tm_hour, local.tm_min, local.tm_sec);
     } else {
         snprintf(lines[3], sizeof(lines[3]), "Clock --:--:--");
     }

@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define RX_RING_SIZE   512U   /* power of 2 */
+#define RX_RING_SIZE   1024U  /* power of 2 */
 #define LINE_MAX_LEN   256U
 #define TX_BUF_SIZE    320U
 
@@ -59,8 +59,10 @@ static bool SendFrame(const char *payload)
         return false;
     }
 
-    /* strip CRLF for the debug print */
-    if (!s_quiet) RESS_LOG("ESP", "TX %.*s", n - 2, s_tx);
+    /* strip CRLF for the debug print. The value and point lines are left out:
+     * a record has up to 256 of them and printing would stall the loop. */
+    if (!s_quiet && strncmp(payload, "DATA,VAL", 8) != 0 && strcmp(payload, "ACK,CFGPT") != 0)
+        RESS_LOG("ESP", "TX %.*s", n - 2, s_tx);
     return true;
 }
 
@@ -108,6 +110,10 @@ void ESP_Bridge_Init(UART_HandleTypeDef *huart, const ESP_Handlers_t *handlers)
     s_head = s_tail = 0;
     s_line_len = 0;
     s_in_frame = false;
+
+    /* Faster than the CubeMX default: a record can be 12 KB. */
+    huart->Init.BaudRate = RESS_ESP_BAUD;
+    if (HAL_UART_Init(huart) != HAL_OK) RESS_LOG("ESP", "cannot set USART2 baud rate");
 
     HAL_NVIC_SetPriority(USART2_IRQn, 5, 0);
     HAL_NVIC_EnableIRQ(USART2_IRQn);
@@ -178,13 +184,13 @@ static void HandleRawRequest(char *tok[])
 
 static void SendLive(void);
 
-/* STAT,ESP,<up>,<reset>,<wifi>,<rssi>,<mqtt>,<ap>,<ota>,<heap>,<pubage>,<interval>,<fw> */
+/* STAT,ESP,<up>,<reset>,<wifi>,<rssi>,<mqtt>,<ap>,<ota>,<heap>,<pubage>,<interval>,<fw>,<timezone> */
 static void HandleStatus(char *line)
 {
-    char *tok[13];
+    char *tok[14];
     size_t nt = 0;
     char *p = line;
-    while (nt < 13U)
+    while (nt < 14U)
     {
         tok[nt++] = p;
         char *comma = strchr(p, ',');
@@ -207,6 +213,8 @@ static void HandleStatus(char *line)
     st.publish_age_s = (int32_t)strtol(tok[10], NULL, 10);
     st.interval_min = (uint16_t)strtoul(tok[11], NULL, 10);
     snprintf(st.fw, sizeof(st.fw), "%s", tok[12]);
+    st.tz_valid = nt >= 14U;
+    if (st.tz_valid) st.tz_minutes = (int16_t)atoi(tok[13]);
     s_h.on_stat(&st);
 }
 
@@ -251,7 +259,7 @@ static void HandleFrame(char *line)
         return;
     }
 
-    RESS_LOG("ESP", "RX %s", line);
+    if (strncmp(line, "CMD,CFGPT", 9) != 0) RESS_LOG("ESP", "RX %s", line);
 
     char *tok[24];
     size_t nt = 0;
@@ -518,40 +526,39 @@ static void HexEncode(const char *src, char *dst, size_t dst_size)
     dst[pos] = '\0';
 }
 
-/* One DATA,DEV line, then one DATA,VAL line per valid published point. */
-static bool SendDevice(uint32_t seq, uint8_t slot, const char *key, bool online, uint8_t count,
-                       const CM_PointConfig_t *points, const CM_PointValue_t *values)
+static bool SendDevLine(uint32_t seq, uint8_t slot, const char *key, bool online)
 {
-    char payload[TX_BUF_SIZE];
+    char payload[64];
     snprintf(payload, sizeof(payload), "DATA,DEV,%lu,%u,%s,%u", (unsigned long)seq,
              (unsigned)slot, key, online ? 1U : 0U);
-    bool ok = SendFrame(payload);
+    return SendFrame(payload);
+}
 
-    for (uint8_t i = 0U; online && i < count; i++)
+/* One DATA,VAL line. A missing value sends nothing. */
+static bool SendValue(uint32_t seq, uint8_t slot, const char *key, const CM_PointValue_t *v,
+                      uint16_t *sent)
+{
+    if (!v->valid) return true;
+
+    char payload[TX_BUF_SIZE];
+    char value[CM_TEXT_LENGTH * 2U + 1U];
+    char type = '?';
+    switch (v->type)
     {
-        const CM_PointConfig_t *cfg = &points[i];
-        const CM_PointValue_t *v = &values[i];
-        if (!cfg->enabled || !cfg->publish || !v->valid) continue;
-
-        char value[CM_TEXT_LENGTH * 2U + 1U];
-        char type = '?';
-        switch (v->type)
-        {
-        case CM_VALUE_U32:
-            type = 'U'; snprintf(value, sizeof(value), "%lu", (unsigned long)v->value.u32); break;
-        case CM_VALUE_I32:
-            type = 'I'; snprintf(value, sizeof(value), "%ld", (long)v->value.i32); break;
-        case CM_VALUE_FLOAT:
-            type = 'F'; RESS_FmtFixed(value, sizeof(value), v->value.real, v->decimals); break;
-        case CM_VALUE_TEXT:
-            type = 'S'; HexEncode(v->value.text, value, sizeof(value)); break;
-        default: continue;
-        }
-        snprintf(payload, sizeof(payload), "DATA,VAL,%lu,%u,%s,%c,%s", (unsigned long)seq,
-                 (unsigned)slot, cfg->key, type, value);
-        ok &= SendFrame(payload);
+    case CM_VALUE_U32:
+        type = 'U'; snprintf(value, sizeof(value), "%lu", (unsigned long)v->value.u32); break;
+    case CM_VALUE_I32:
+        type = 'I'; snprintf(value, sizeof(value), "%ld", (long)v->value.i32); break;
+    case CM_VALUE_FLOAT:
+        type = 'F'; RESS_FmtFixed(value, sizeof(value), v->value.real, v->decimals); break;
+    case CM_VALUE_TEXT:
+        type = 'S'; HexEncode(v->value.text, value, sizeof(value)); break;
+    default: return true;
     }
-    return ok;
+    snprintf(payload, sizeof(payload), "DATA,VAL,%lu,%u,%s,%c,%s", (unsigned long)seq,
+             (unsigned)slot, key, type, value);
+    (*sent)++;
+    return SendFrame(payload);
 }
 
 /* REQ,LIVE: current values for the open web page. No SD write, no MQTT, and no
@@ -564,7 +571,13 @@ static void SendLive(void)
     {
         CM_DeviceView_t d;
         if (!CM_GetDeviceView(slot, &d)) continue;
-        (void)SendDevice(0U, slot, d.device_key, d.online, d.point_count, d.points, d.values);
+        (void)SendDevLine(0U, slot, d.device_key, d.online);
+        for (uint8_t i = 0U; d.online && i < d.point_count; i++)
+        {
+            uint16_t sent = 0U;
+            if (d.points[i].enabled && d.points[i].publish)
+                (void)SendValue(0U, slot, d.points[i].key, &d.values[i], &sent);
+        }
     }
     (void)SendFrame("DATA,LIVEEND");
     s_quiet = false;
@@ -574,6 +587,7 @@ static bool SendGenericSnapshot(const RessSnapshot_t *s)
 {
     char payload[TX_BUF_SIZE];
     bool ok = true;
+    uint16_t values = 0U;
 
     snprintf(payload, sizeof(payload), "DATA,BEGIN,%lu,%lu,%u,%lu", (unsigned long)s->seq,
              (unsigned long)s->epoch, s->replayed ? 1U : 0U,
@@ -584,8 +598,12 @@ static bool SendGenericSnapshot(const RessSnapshot_t *s)
     {
         const CM_DeviceSnapshot_t *d = &s->modbus.devices[slot];
         if (!d->enabled) continue;
-        ok &= SendDevice(s->seq, slot, d->device_key, d->online, d->point_count,
-                         d->points, d->values);
+        ok &= SendDevLine(s->seq, slot, d->device_key, d->online);
+        for (uint8_t i = 0U; d->online && i < d->point_count; i++)
+        {
+            const CM_SnapshotPoint_t *p = &s->modbus.points[d->first_point + i];
+            ok &= SendValue(s->seq, slot, p->key, &p->value, &values);
+        }
     }
 
     if (s->gateway_health_valid)
@@ -605,7 +623,8 @@ static bool SendGenericSnapshot(const RessSnapshot_t *s)
              (unsigned)((s->relays >> 2) & 1U), (unsigned)((s->relays >> 3) & 1U));
     ok &= SendFrame(payload);
 
-    snprintf(payload, sizeof(payload), "DATA,END,%lu", (unsigned long)s->seq);
+    /* The count lets the ESP32 reject a record that lost lines on the way. */
+    snprintf(payload, sizeof(payload), "DATA,END,%lu,%u", (unsigned long)s->seq, (unsigned)values);
     ok &= SendFrame(payload);
     return ok;
 }

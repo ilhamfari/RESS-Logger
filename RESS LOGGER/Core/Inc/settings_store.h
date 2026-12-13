@@ -25,6 +25,10 @@ bool Settings_SaveConfig(void);
 uint16_t Settings_LoadInterval(uint16_t fallback);
 bool Settings_SaveInterval(uint16_t minutes);
 
+/** Time zone in minutes from UTC; 'fallback' if nothing was stored yet. */
+int16_t Settings_LoadTimezone(int16_t fallback);
+bool Settings_SaveTimezone(int16_t minutes);
+
 /** Relay states, bit n-1 = relay n. False if none were stored. */
 bool Settings_LoadRelays(uint8_t *mask);
 bool Settings_SaveRelays(uint8_t mask);

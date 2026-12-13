@@ -32,17 +32,16 @@ static char s_last_reset_why[24] = "-";
 static void LogEvent(const char *event)
 {
     DS3231_Time_t t;
-    bool valid = false;
     char line[160];
     memset(&t, 0, sizeof(t));
-    (void)RESS_App_GetTimeInfo(&t, &valid);
-    snprintf(line, sizeof(line), "%04u-%02u-%02u %02u:%02u:%02u,%s,%lu,%lu,%u,%u,%d,%s\r\n",
+    (void)RESS_App_GetLocalTime(&t);
+    snprintf(line, sizeof(line), "%04u-%02u-%02u %02u:%02u:%02u%s,%s,%lu,%lu,%u,%u,%d,%s\r\n",
              (unsigned)t.year, (unsigned)t.month, (unsigned)t.date, (unsigned)t.hour,
-             (unsigned)t.minute, (unsigned)t.second, event, (unsigned long)s_status.uptime_s,
+             (unsigned)t.minute, (unsigned)t.second, RESS_App_TimezoneText(), event, (unsigned long)s_status.uptime_s,
              (unsigned long)s_status.heap, s_status.wifi ? 1U : 0U, s_status.mqtt ? 1U : 0U,
              (int)s_status.rssi, s_status.reset_reason);
     (void)DataLogger_AppendLine("ESPRST.CSV",
-                                "time_utc,event,esp_uptime_s,esp_heap,wifi,mqtt,rssi,esp_last_reset\r\n",
+                                "time,event,esp_uptime_s,esp_heap,wifi,mqtt,rssi,esp_last_reset\r\n",
                                 line);
 }
 

@@ -12,7 +12,7 @@
 #define STM32_UART_NUM         1
 #define STM32_RX_PIN           18
 #define STM32_TX_PIN           17
-#define STM32_BAUD_RATE        115200
+#define STM32_BAUD_RATE        460800   // RESS_ESP_BAUD on the STM32
 
 // Indicator Pins (From PCB Schematic)
 #define LED_PIN                21
@@ -51,6 +51,8 @@
 #define NTP_SERVER_2           "time.nist.gov"
 #define NTP_SERVER_3           "time.google.com"
 #define TIMEZONE_OFFSET_S      0  // UTC per contract requirement
+// Local time for CSV files and clocks, minutes from UTC (GMT+7); set on the web page.
+#define DEFAULT_TZ_MINUTES     420
 #define DAYLIGHT_OFFSET_S      0
 
 // Minimum valid epoch timestamp (Contract: earlier ts is "unset clock", 2026-01-01 00:00:00 UTC = 1767225600)

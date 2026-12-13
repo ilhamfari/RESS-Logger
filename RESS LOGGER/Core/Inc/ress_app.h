@@ -34,10 +34,21 @@ bool RESS_App_SetTime(uint16_t year, uint8_t month, uint8_t date,
 typedef enum
 {
     TIME_SRC_NONE = 0,   /* clock never set */
-    TIME_SRC_RTC,        /* DS3231 was valid at boot */
+    TIME_SRC_RTC,        /* DS3231: at boot, or while the ESP32 sends no time */
     TIME_SRC_NTP,        /* $CMD,TIME from the ESP32 */
     TIME_SRC_MANUAL      /* console SETTIME */
 } RessTimeSource_t;
+
+/* Local time (the configured time zone) of a UTC epoch; 'out' is left as it was
+ * if the epoch is not a valid time. */
+void RESS_App_LocalTime(uint32_t epoch, DS3231_Time_t *out);
+/* Local time now; false while the clock is not set. */
+bool RESS_App_GetLocalTime(DS3231_Time_t *out);
+/* The configured offset as text, e.g. "+07:00". */
+const char *RESS_App_TimezoneText(void);
+/* Like RESS_App_SetTime(), for a time given in the local time zone. */
+bool RESS_App_SetLocalTime(uint16_t year, uint8_t month, uint8_t date,
+                           uint8_t hour, uint8_t minute, uint8_t second);
 
 /* Diagnostics (used by the CHECK command) */
 void RESS_App_GetDeviceStatus(bool *meter_on, bool *goodwe_on, bool *sungrow_on);

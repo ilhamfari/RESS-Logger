@@ -9,23 +9,28 @@
 #include <string.h>
 
 #define ADDR_INTERVAL   0x0000U
+#define ADDR_TIMEZONE   0x0010U
 #define ADDR_RELAYS     0x0020U
 #define ADDR_HEADER     0x0040U
 #define ADDR_DEVICES    0x0080U
 #define CHUNK           64U          /* EEPROM page size */
-#define MAGIC_CONFIG    0x52434647UL /* "RCFG" */
+#define MAGIC_CONFIG    0x32464352UL /* "RCF2": shared point pool */
 #define MAGIC_INTERVAL  0x52494E54UL /* "RINT" */
 #define MAGIC_RELAYS    0x52524C59UL /* "RRLY" */
+#define MAGIC_TIMEZONE  0x52545A4EUL /* "RTZN" */
 #define DEVICES_SIZE    ((uint32_t)CM_MAX_DEVICES * sizeof(CM_DeviceConfig_t))
+#define ADDR_POINTS     (ADDR_DEVICES + DEVICES_SIZE)   /* only the used points */
 
-_Static_assert(ADDR_DEVICES + CM_MAX_DEVICES * sizeof(CM_DeviceConfig_t) <= 32768U,
+_Static_assert(ADDR_DEVICES + CM_MAX_DEVICES * sizeof(CM_DeviceConfig_t) +
+               CM_MAX_POINTS * sizeof(CM_PointConfig_t) <= 32768U,
                "Modbus setup does not fit in the EEPROM");
 
 typedef struct
 {
     uint32_t magic;
     uint32_t revision;
-    uint32_t size;      /* guards against a changed structure layout */
+    uint16_t size;      /* of the device table: guards against a changed layout */
+    uint16_t points;
     uint32_t crc;
 } ConfigHeader_t;
 
@@ -35,6 +40,13 @@ typedef struct
     uint16_t minutes;
     uint16_t inverted;
 } IntervalRecord_t;
+
+typedef struct
+{
+    uint32_t magic;
+    int16_t minutes;
+    int16_t inverted;
+} TimezoneRecord_t;
 
 typedef struct
 {
@@ -101,30 +113,30 @@ bool Settings_LoadConfig(void)
         Health_Report(HC_EEPROM, 1U, "cannot read stored setup");
         return false;
     }
-    if (h.magic != MAGIC_CONFIG || h.size != DEVICES_SIZE)
+    if (h.magic != MAGIC_CONFIG || h.size != DEVICES_SIZE || h.points > CM_MAX_POINTS)
     {
         RESS_LOG("SET", "no stored Modbus setup yet");
         return false;
     }
 
     (void)CM_StageBegin(h.revision);
-    uint32_t crc = 2166136261UL;
-    for (uint8_t slot = 0U; slot < CM_MAX_DEVICES; slot++)
+    CM_DeviceConfig_t *devices = CM_StageDevices();
+    CM_PointConfig_t *points = CM_StagePoints();
+    uint32_t points_size = (uint32_t)h.points * sizeof(*points);
+    if (!Read(ADDR_DEVICES, devices, DEVICES_SIZE) || !Read(ADDR_POINTS, points, points_size))
     {
-        CM_DeviceConfig_t *d = CM_StageSlot(slot);
-        uint16_t addr = (uint16_t)(ADDR_DEVICES + (uint32_t)slot * sizeof(*d));
-        if (d == NULL || !Read(addr, d, sizeof(*d))) return false;
-        crc = Hash(crc, (const uint8_t *)d, sizeof(*d));
-        if (!CM_StageSlotDone(slot)) return false;
+        return false;
     }
+    uint32_t crc = Hash(2166136261UL, (const uint8_t *)devices, DEVICES_SIZE);
+    crc = Hash(crc, (const uint8_t *)points, points_size);
     if (crc != h.crc)
     {
         Health_Report(HC_EEPROM, 2U, "stored setup CRC bad");
         return false;
     }
 
-    char reason[64];
-    if (!CM_StageCommit(h.revision, reason, sizeof(reason)))
+    char reason[64] = "bad point table";
+    if (!CM_StageLoaded(h.points) || !CM_StageCommit(h.revision, reason, sizeof(reason)))
     {
         RESS_LOG("SET", "stored setup rejected: %s", reason);
         return false;
@@ -135,15 +147,17 @@ bool Settings_LoadConfig(void)
 
 bool Settings_SaveConfig(void)
 {
-    ConfigHeader_t h = { MAGIC_CONFIG, CM_GetRevision(), DEVICES_SIZE, 2166136261UL };
-    bool ok = true;
-    for (uint8_t slot = 0U; ok && slot < CM_MAX_DEVICES; slot++)
-    {
-        const CM_DeviceConfig_t *d = CM_GetDeviceConfig(slot);
-        if (d == NULL) return false;
-        h.crc = Hash(h.crc, (const uint8_t *)d, sizeof(*d));
-        ok = Update((uint16_t)(ADDR_DEVICES + (uint32_t)slot * sizeof(*d)), d, sizeof(*d));
-    }
+    uint16_t count = 0U;
+    const CM_DeviceConfig_t *devices = CM_GetDevices();
+    const CM_PointConfig_t *points = CM_GetPoints(&count);
+    uint32_t points_size = (uint32_t)count * sizeof(*points);
+
+    ConfigHeader_t h = { MAGIC_CONFIG, CM_GetRevision(), (uint16_t)DEVICES_SIZE, count, 0U };
+    h.crc = Hash(2166136261UL, (const uint8_t *)devices, DEVICES_SIZE);
+    h.crc = Hash(h.crc, (const uint8_t *)points, points_size);
+
+    bool ok = Update(ADDR_DEVICES, devices, DEVICES_SIZE) &&
+              Update((uint16_t)ADDR_POINTS, points, points_size);
     /* Header last: an interrupted save fails the CRC instead of loading halves. */
     ok = ok && Update(ADDR_HEADER, &h, sizeof(h));
     if (ok)
@@ -154,6 +168,25 @@ bool Settings_SaveConfig(void)
     {
         Health_Report(HC_EEPROM, 3U, "setup write failed (check WP jumper J10)");
     }
+    return ok;
+}
+
+int16_t Settings_LoadTimezone(int16_t fallback)
+{
+    TimezoneRecord_t r;
+    if (!Read(ADDR_TIMEZONE, &r, sizeof(r)) || r.magic != MAGIC_TIMEZONE ||
+        r.inverted != (int16_t)~r.minutes)
+    {
+        return fallback;
+    }
+    return r.minutes;
+}
+
+bool Settings_SaveTimezone(int16_t minutes)
+{
+    TimezoneRecord_t r = { MAGIC_TIMEZONE, minutes, (int16_t)~minutes };
+    bool ok = Update(ADDR_TIMEZONE, &r, sizeof(r));
+    if (!ok) Health_Report(HC_EEPROM, 3U, "time zone write failed (check WP jumper J10)");
     return ok;
 }
 

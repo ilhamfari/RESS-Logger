@@ -27,6 +27,8 @@ typedef struct
     uint32_t heap;
     int32_t publish_age_s;   /* -1: nothing published since it booted */
     uint16_t interval_min;   /* configured record interval */
+    bool tz_valid;           /* older ESP32 firmware sends no time zone */
+    int16_t tz_minutes;      /* local time, minutes from UTC */
     char fw[16];
 } EspStatus_t;
 

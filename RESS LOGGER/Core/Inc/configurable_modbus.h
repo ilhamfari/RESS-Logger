@@ -1,6 +1,6 @@
 /**
   * @file configurable_modbus.h
-  * @brief Runtime-configurable, read-only Modbus acquisition for two devices.
+  * @brief Runtime-configurable, read-only Modbus acquisition.
   *
   * Configuration is staged by the ESP32 and atomically activated after the
   * complete table has passed validation.  Values carry explicit validity;
@@ -19,10 +19,10 @@
 extern "C" {
 #endif
 
-#define CM_MAX_DEVICES          3U
-#define CM_MAX_POINTS           48U
+#define CM_MAX_DEVICES          16U
+#define CM_MAX_POINTS           256U  /* one pool shared by all devices */
+#define CM_MAX_DEVICE_POINTS    64U
 #define CM_MAX_READ_REGS        64U
-#define CM_MAX_READ_PLANS       48U
 #define CM_KEY_LENGTH           13U   /* catalog key: 12 chars + NUL */
 #define CM_DEVICE_KEY_LENGTH    13U
 #define CM_TEXT_LENGTH          33U
@@ -109,7 +109,7 @@ typedef struct
     uint32_t poll_interval_ms;
     uint32_t offline_retry_ms;
     uint8_t point_count;
-    CM_PointConfig_t points[CM_MAX_POINTS];
+    uint16_t first_point;        /* its points in the shared pool */
 } CM_DeviceConfig_t;
 
 typedef struct
@@ -126,22 +126,30 @@ typedef struct
     } value;
 } CM_PointValue_t;
 
+/* A snapshot holds only the published points. value.decimals is always set,
+ * also when the value is missing. */
 typedef struct
 {
-    bool configured;
+    char key[CM_KEY_LENGTH];
+    CM_PointValue_t value;
+} CM_SnapshotPoint_t;
+
+typedef struct
+{
     bool enabled;
     bool online;
     char device_key[CM_DEVICE_KEY_LENGTH];
     uint8_t point_count;
-    CM_PointConfig_t points[CM_MAX_POINTS];
-    CM_PointValue_t values[CM_MAX_POINTS];
+    uint16_t first_point;        /* index into CM_Snapshot_t.points */
 } CM_DeviceSnapshot_t;
 
 typedef struct
 {
     uint32_t revision;
-    uint8_t device_count;
+    uint8_t device_count;        /* enabled devices */
+    uint16_t point_count;        /* used entries of points[] */
     CM_DeviceSnapshot_t devices[CM_MAX_DEVICES];
+    CM_SnapshotPoint_t points[CM_MAX_POINTS];
 } CM_Snapshot_t;
 
 /* Inverter remote control (MQTT deviceId "inv_gw", val 0=off 1=on 2=restart). */
@@ -170,17 +178,23 @@ void CM_Init(void);
 
 /* Staged configuration API used by the ESP32 UART command handler. */
 bool CM_StageBegin(uint32_t revision);
+/* Reserves device->point_count points; index counts from 0 within the device. */
 bool CM_StageDevice(uint32_t revision, uint8_t slot, const CM_DeviceConfig_t *device);
 bool CM_StagePoint(uint32_t revision, uint8_t slot, uint8_t index,
                    const CM_PointConfig_t *point);
 bool CM_StageCommit(uint32_t revision, char *reason, uint16_t reason_size);
 
-/* Restoring a stored setup: CM_StageBegin(), fill each slot's buffer and call
- * CM_StageSlotDone(), then CM_StageCommit(). */
-CM_DeviceConfig_t *CM_StageSlot(uint8_t slot);
-bool CM_StageSlotDone(uint8_t slot);
-/* The active setup of one slot, for storing it. */
-const CM_DeviceConfig_t *CM_GetDeviceConfig(uint8_t slot);
+/* True while a new setup is arriving: polling pauses so it arrives quickly. */
+bool CM_ConfigBusy(void);
+
+/* Restoring a stored setup: CM_StageBegin(), fill the two buffers, then
+ * CM_StageLoaded() and CM_StageCommit(). */
+CM_DeviceConfig_t *CM_StageDevices(void);   /* CM_MAX_DEVICES entries */
+CM_PointConfig_t *CM_StagePoints(void);     /* CM_MAX_POINTS entries */
+bool CM_StageLoaded(uint16_t point_count);
+/* The active setup, for storing it. */
+const CM_DeviceConfig_t *CM_GetDevices(void);
+const CM_PointConfig_t *CM_GetPoints(uint16_t *count);
 
 uint32_t CM_GetRevision(void);
 uint8_t CM_GetEnabledDeviceCount(void);
