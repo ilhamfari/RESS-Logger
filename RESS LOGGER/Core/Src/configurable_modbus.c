@@ -436,6 +436,26 @@ bool CM_StagePoint(uint32_t revision, uint8_t slot, uint8_t index,
     return true;
 }
 
+CM_DeviceConfig_t *CM_StageSlot(uint8_t slot)
+{
+    return (s_stage_active && slot < CM_MAX_DEVICES) ? &s_staging.devices[slot] : NULL;
+}
+
+bool CM_StageSlotDone(uint8_t slot)
+{
+    if (!s_stage_active || slot >= CM_MAX_DEVICES ||
+        s_staging.devices[slot].point_count > CM_MAX_POINTS) return false;
+    s_staging.device_received[slot] = true;
+    for (uint8_t i = 0U; i < s_staging.devices[slot].point_count; i++)
+        s_staging.point_received[slot][i] = true;
+    return true;
+}
+
+const CM_DeviceConfig_t *CM_GetDeviceConfig(uint8_t slot)
+{
+    return slot < CM_MAX_DEVICES ? &s_runtime[slot].config : NULL;
+}
+
 bool CM_StageCommit(uint32_t revision, char *reason, uint16_t reason_size)
 {
     if (!s_stage_active || revision != s_staging.revision)
@@ -460,10 +480,16 @@ bool CM_StageCommit(uint32_t revision, char *reason, uint16_t reason_size)
         if (s_staging.devices[i].enabled) enabled++;
     }
     if (enabled == 0U) { SetReason(reason, reason_size, "enable at least one device"); return false; }
-    if (s_staging.devices[0].enabled && s_staging.devices[1].enabled &&
-        strcmp(s_staging.devices[0].device_key, s_staging.devices[1].device_key) == 0)
+    for (uint8_t a = 0U; a < CM_MAX_DEVICES; a++)
     {
-        SetReason(reason, reason_size, "device keys must be unique"); return false;
+        for (uint8_t b = (uint8_t)(a + 1U); b < CM_MAX_DEVICES; b++)
+        {
+            if (s_staging.devices[a].enabled && s_staging.devices[b].enabled &&
+                strcmp(s_staging.devices[a].device_key, s_staging.devices[b].device_key) == 0)
+            {
+                SetReason(reason, reason_size, "device keys must be unique"); return false;
+            }
+        }
     }
 
     for (uint8_t i = 0U; i < CM_MAX_DEVICES; i++)
@@ -475,7 +501,8 @@ bool CM_StageCommit(uint32_t revision, char *reason, uint16_t reason_size)
         if (!r->registered)
         {
             memset(&r->bus_device, 0, sizeof(r->bus_device));
-            r->bus_device.name = i == 0U ? "DEVICE1" : "DEVICE2";
+            static const char *const names[CM_MAX_DEVICES] = { "DEVICE1", "DEVICE2", "DEVICE3" };
+            r->bus_device.name = names[i];
             r->bus_device.poll = PollConfiguredDevice;
             if (!Modbus_RegisterDevice(&r->bus_device))
             {
@@ -533,6 +560,18 @@ bool CM_GetSnapshot(CM_Snapshot_t *out)
         if (d->enabled) out->device_count++;
     }
     return out->device_count > 0U;
+}
+
+bool CM_GetDeviceView(uint8_t slot, CM_DeviceView_t *view)
+{
+    if (view == NULL || slot >= CM_MAX_DEVICES || !s_runtime[slot].config.enabled) return false;
+    const CM_RuntimeDevice_t *r = &s_runtime[slot];
+    view->device_key = r->config.device_key;
+    view->online = r->bus_device.is_online;
+    view->point_count = r->config.point_count;
+    view->points = r->config.points;
+    view->values = r->values;
+    return true;
 }
 
 bool CM_GetDeviceOnline(uint8_t slot)

@@ -2,8 +2,8 @@
 #include "ress_config.h"
 #include "ress_util.h"
 #include "w25q16.h"
+#include "settings_store.h"
 #include "spi.h"
-#include "iwdg.h"
 #include <string.h>
 
 static GPIO_TypeDef *const s_port[RESS_RELAY_COUNT] =
@@ -56,92 +56,44 @@ uint8_t Relay_GetMask(void)
 }
 
 /* ------------------------------------------------------------------------- */
-/* Persistence in the reserved area of the W25Q128 (sector at RELAY_FLASH_ADDR) */
+/* Persistence in the EEPROM (settings_store)                                 */
 /* ------------------------------------------------------------------------- */
 
-static W25Q16_Handle_t s_flash;
-
-static uint8_t CfgChecksum(const RelayFlashConfig_t *c)
+bool Relay_Save(void)
 {
-    return (uint8_t)(c->r1 ^ c->r2 ^ c->r3 ^ c->r4);
+    return Settings_SaveRelays(Relay_GetMask()); /* writes only if changed */
 }
 
-static bool CfgValid(const RelayFlashConfig_t *c)
+/* State kept in the flash by earlier firmware, taken over once. */
+static bool ReadOldFlashState(uint8_t *mask)
 {
-    return c->magic == RELAY_FLASH_MAGIC && c->checksum == CfgChecksum(c) &&
-           c->r1 <= 1U && c->r2 <= 1U && c->r3 <= 1U && c->r4 <= 1U;
-}
-
-bool Relay_SaveToFlash(void)
-{
-    RelayFlashConfig_t cur, old;
-    uint8_t mask = Relay_GetMask();
-
-    memset(&cur, 0xFF, sizeof(cur));
-    cur.magic = RELAY_FLASH_MAGIC;
-    cur.r1 = (uint8_t)(mask & 1U);
-    cur.r2 = (uint8_t)((mask >> 1) & 1U);
-    cur.r3 = (uint8_t)((mask >> 2) & 1U);
-    cur.r4 = (uint8_t)((mask >> 3) & 1U);
-    cur.checksum = CfgChecksum(&cur);
-    memset(cur.reserved, 0, sizeof(cur.reserved));
-
-    W25Q16_Init(&s_flash, &hspi3, FLASH_CS_GPIO_Port, FLASH_CS_Pin);
-
-    /* Skip the erase if the stored state already matches (flash wear). */
-    if (W25Q16_Read(&s_flash, RELAY_FLASH_ADDR, (uint8_t *)&old, sizeof(old)) == HAL_OK &&
-        memcmp(&old, &cur, sizeof(cur)) == 0)
+    W25Q16_Handle_t flash;
+    RelayFlashConfig_t c;
+    W25Q16_Init(&flash, &hspi3, FLASH_CS_GPIO_Port, FLASH_CS_Pin);
+    if (W25Q16_Read(&flash, RELAY_FLASH_ADDR, (uint8_t *)&c, sizeof(c)) != HAL_OK ||
+        c.magic != RELAY_FLASH_MAGIC || c.checksum != (uint8_t)(c.r1 ^ c.r2 ^ c.r3 ^ c.r4) ||
+        c.r1 > 1U || c.r2 > 1U)
     {
-        RESS_LOG("RELAY", "flash already up to date (mask=0x%X)", (unsigned)mask);
-        return true;
-    }
-
-    /* A sector erase can take hundreds of ms; the watchdog is ~0.5 s. */
-    HAL_IWDG_Refresh(&hiwdg);
-    if (W25Q16_EraseSector(&s_flash, RELAY_FLASH_ADDR) != HAL_OK)
-    {
-        RESS_LOG("RELAY", "flash save FAILED (erase)");
         return false;
     }
-    HAL_IWDG_Refresh(&hiwdg);
-    if (W25Q16_Write(&s_flash, RELAY_FLASH_ADDR, (const uint8_t *)&cur, sizeof(cur)) != HAL_OK)
-    {
-        RESS_LOG("RELAY", "flash save FAILED (write)");
-        return false;
-    }
-    HAL_IWDG_Refresh(&hiwdg);
-
-    RESS_LOG("RELAY", "saved to flash 0x%06lX: r1=%u r2=%u r3=%u r4=%u", (unsigned long)RELAY_FLASH_ADDR,
-             cur.r1, cur.r2, cur.r3, cur.r4);
+    *mask = (uint8_t)(c.r1 | (c.r2 << 1));
     return true;
 }
 
-bool Relay_RestoreFromFlash(void)
+bool Relay_Restore(void)
 {
-    RelayFlashConfig_t c;
-
-    W25Q16_Init(&s_flash, &hspi3, FLASH_CS_GPIO_Port, FLASH_CS_Pin);
-
-    if (W25Q16_Read(&s_flash, RELAY_FLASH_ADDR, (uint8_t *)&c, sizeof(c)) != HAL_OK)
+    uint8_t mask = 0U;
+    bool found = Settings_LoadRelays(&mask);
+    if (!found && ReadOldFlashState(&mask))
     {
-        RESS_LOG("RELAY", "restore: flash read FAILED, all OFF");
-        memset(&c, 0, sizeof(c));
+        found = true;
+        (void)Settings_SaveRelays(mask);
     }
-    else if (!CfgValid(&c))
-    {
-        RESS_LOG("RELAY", "restore: no valid saved state (magic=0x%08lX), all OFF", (unsigned long)c.magic);
-        memset(&c, 0, sizeof(c));
-        for (uint8_t i = 1; i <= RESS_RELAY_COUNT; i++)
-        {
-            (void)Relay_Set(i, false);
-        }
-        return false;
-    }
-
-    (void)Relay_Set(1, c.r1 != 0U);
-    (void)Relay_Set(2, c.r2 != 0U);
-    RESS_LOG("RELAY", "restored from flash: r1=%u r2=%u", c.r1, c.r2);
-    return (c.magic == RELAY_FLASH_MAGIC);
+    (void)Relay_Set(1, (mask & 1U) != 0U);
+    (void)Relay_Set(2, (mask & 2U) != 0U);
+    if (found) RESS_LOG("RELAY", "restored: mask=0x%X", (unsigned)mask);
+    else RESS_LOG("RELAY", "no saved state, all OFF");
+    return found;
 }
 
 bool Relay_SetAndSave(uint8_t channel, bool on)
@@ -150,26 +102,11 @@ bool Relay_SetAndSave(uint8_t channel, bool on)
     {
         return false;
     }
-    (void)Relay_SaveToFlash(); /* relay is already switched even if saving fails */
+    (void)Relay_Save(); /* relay is already switched even if saving fails */
     return true;
 }
 
-int Relay_FlashStatus(uint8_t *saved_mask)
+int Relay_SavedStatus(uint8_t *saved_mask)
 {
-    RelayFlashConfig_t c;
-
-    W25Q16_Init(&s_flash, &hspi3, FLASH_CS_GPIO_Port, FLASH_CS_Pin);
-    if (W25Q16_Read(&s_flash, RELAY_FLASH_ADDR, (uint8_t *)&c, sizeof(c)) != HAL_OK)
-    {
-        return -1;
-    }
-    if (!CfgValid(&c))
-    {
-        return 0;
-    }
-    if (saved_mask != NULL)
-    {
-        *saved_mask = (uint8_t)(c.r1 | (c.r2 << 1) | (c.r3 << 2) | (c.r4 << 3));
-    }
-    return 1;
+    return Settings_LoadRelays(saved_mask) ? 1 : 0;
 }

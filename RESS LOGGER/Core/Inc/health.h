@@ -32,7 +32,7 @@ typedef enum
     HC_MB1 = 7,     /* E07xx: 01 timeout, 02 CRC, 03 exception, 04 offline */
     HC_MB2 = 8,     /* E08xx */
     HC_MB3 = 9,     /* E09xx */
-    HC_ESP = 10,    /* E10xx: 01 no answer, 02 frame checksum errors */
+    HC_ESP = 10,    /* E10xx: 01 no heartbeat, 02 nothing published */
     HC_IO = 11,     /* E11xx: 01 relay readback mismatch */
     HC_SPIBUS = 12, /* E12xx: 01 chip-select conflict */
     HC_COUNT

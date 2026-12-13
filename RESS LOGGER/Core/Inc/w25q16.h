@@ -14,6 +14,7 @@
 #define W25Q16_H
 
 #include "main.h"
+#include <stdbool.h>
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -68,6 +69,11 @@ HAL_StatusTypeDef W25Q16_Write(W25Q16_Handle_t *dev, uint32_t addr, const uint8_
   *        sector boundary internally). Blocks for the erase cycle.
   */
 HAL_StatusTypeDef W25Q16_EraseSector(W25Q16_Handle_t *dev, uint32_t addr);
+
+/** Start a sector erase and return at once. Until W25Q16_IsBusy() is false the
+  * chip ignores other commands (the SPI bus itself stays free). */
+HAL_StatusTypeDef W25Q16_StartEraseSector(W25Q16_Handle_t *dev, uint32_t addr);
+bool W25Q16_IsBusy(W25Q16_Handle_t *dev);
 
 #ifdef __cplusplus
 }

@@ -109,7 +109,7 @@ int main(void)
   /* USER CODE BEGIN 2 */
   W5500_Port_Init();
   RESS_App_Init();          /* Relay_Init(): all relays OFF */
-  Relay_RestoreFromFlash(); /* then restore the last saved state (SPI3 is up) */
+  Relay_Restore();          /* then restore the last saved state */
   /* USER CODE END 2 */
 
   /* Infinite loop */

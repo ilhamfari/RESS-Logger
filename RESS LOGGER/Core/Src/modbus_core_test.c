@@ -5,6 +5,7 @@
   * Callable from the console (MBTEST) and from tests. No hardware access.
   */
 #include "modbus_core.h"
+#include "ress_util.h"
 #include <string.h>
 
 static uint32_t FloatBits(float f)
@@ -116,6 +117,22 @@ bool MbCore_SelfTest(void)
         ok &= MbCore_Decode(MBC_T_U64, u64, 0U, &n) && n.kind == MBC_NUM_FLOAT && FloatBits(n.f) == FloatBits(65536.0f);
         ok &= MbCore_Decode(MBC_T_S64, s64, 0U, &n) && FloatBits(n.f) == FloatBits(-1.0f);
         ok &= MbCore_Decode(MBC_T_F64, f64, 0U, &n) && FloatBits(n.f) == FloatBits(1.0f);
+    }
+
+    /* fixed-point text, including values beyond the old 400000 limit */
+    {
+        static const struct { float value; uint8_t decimals; const char *text; } cases[] = {
+            { 230.1f, 1U, "230.1" },          { -12.5f, 2U, "-12.50" },
+            { -0.04f, 1U, "0.0" },            { 999.9999f, 2U, "1000.00" },
+            { 400001.0f, 0U, "400001" },      { 1234567.0f, 1U, "1234567.0" },
+            { 3000000000.0f, 0U, "3000000000" }, { -5000000000.0f, 0U, "-5000000000" },
+        };
+        char text[24];
+        for (size_t i = 0U; i < sizeof(cases) / sizeof(cases[0]); i++)
+        {
+            (void)RESS_FmtFixed(text, sizeof(text), cases[i].value, cases[i].decimals);
+            ok &= (strcmp(text, cases[i].text) == 0);
+        }
     }
 
     /* register counts */

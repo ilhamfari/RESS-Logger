@@ -2,7 +2,7 @@
 
 #include <Arduino.h>
 
-constexpr uint8_t MODBUS_DEVICE_SLOTS = 2;
+constexpr uint8_t MODBUS_DEVICE_SLOTS = 3;
 constexpr uint8_t MODBUS_MAX_POINTS = 48;
 constexpr size_t MODBUS_KEY_LENGTH = 13;
 constexpr size_t MODBUS_LABEL_LENGTH = 25;

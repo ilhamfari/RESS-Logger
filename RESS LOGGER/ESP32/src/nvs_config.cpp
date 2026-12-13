@@ -91,7 +91,7 @@ bool NVSConfigManager::saveConfig(const SystemConfig &cfg) {
     s_prefs.putString("m_usr", cfg.mqtt_user);
     s_prefs.putString("m_pwd", cfg.mqtt_pass);
 
-    s_prefs.putUShort("interval", cfg.send_interval_min);
+    const bool stored = s_prefs.putUShort("interval", cfg.send_interval_min) == sizeof(uint16_t);
     s_prefs.putBool("gw_enable", cfg.goodwe_enabled);
 
     s_prefs.putString("t_tele", cfg.topic_telemetry);
@@ -100,7 +100,7 @@ bool NVSConfigManager::saveConfig(const SystemConfig &cfg) {
 
     s_prefs.putString("ota_manifest", cfg.ota_manifest_url);
 
-    return true;
+    return stored;
 }
 
 void NVSConfigManager::saveRelayState(uint8_t ch, uint8_t state) {

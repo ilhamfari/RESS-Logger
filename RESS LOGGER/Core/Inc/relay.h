@@ -23,7 +23,8 @@ bool Relay_Set(uint8_t channel, bool on);
 /** channel 1..4. Reads back the output latch. */
 bool Relay_Get(uint8_t channel);
 
-/* Persistent relay state: last sector of the 1 MB reserved area of the W25Q128 (the log ring starts at 0x100000). */
+/* Where earlier firmware kept the relay state in the W25Q128; read once to take
+ * it over. The state is now in the EEPROM. */
 #define RELAY_FLASH_ADDR    0x0FF000UL
 #define RELAY_FLASH_MAGIC   0x52454C59UL  /* "RELY" */
 
@@ -38,26 +39,18 @@ typedef struct
     uint8_t  reserved[3];
 } RelayFlashConfig_t;
 
-/** Write the current relay states to flash (skipped if unchanged). */
-bool Relay_SaveToFlash(void);
+/** Store the current relay states (skipped if unchanged). */
+bool Relay_Save(void);
 
-/**
-  * @brief Read the saved states and apply them to PA7/PC0. If the flash
-  *        is empty/invalid, all relays are forced OFF. Call after
-  *        MX_SPI3_Init() and Relay_Init(). Returns true if a valid saved
-  *        state was applied.
-  */
-bool Relay_RestoreFromFlash(void);
+/** Apply the stored states, all OFF if there are none. Call after
+  * RESS_App_Init(). Returns true if a stored state was applied. */
+bool Relay_Restore(void);
 
-/** Relay_Set() followed by Relay_SaveToFlash() when the command succeeded. */
+/** Relay_Set() followed by Relay_Save() when the command succeeded. */
 bool Relay_SetAndSave(uint8_t channel, bool on);
 
-/**
-  * @brief Compare flash content with the current outputs.
-  * @retval 1 valid saved state (mask in *saved_mask), 0 blank/invalid,
-  *         -1 flash read error.
-  */
-int Relay_FlashStatus(uint8_t *saved_mask);
+/** 1 with the stored mask in *saved_mask, 0 if nothing is stored. */
+int Relay_SavedStatus(uint8_t *saved_mask);
 
 /** Bit n-1 = relay n, for logging. */
 uint8_t Relay_GetMask(void);

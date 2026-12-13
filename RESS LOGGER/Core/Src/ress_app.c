@@ -8,10 +8,15 @@
 #include "relay.h"
 #include "datalogger.h"
 #include "esp_bridge.h"
+#include "esp_watch.h"
+#include "flash_queue.h"
+#include "iwdg.h"
+#include "settings_store.h"
 #include "configurable_modbus.h"
 #include "health.h"
 #include "i2c.h"
 #include "usart.h"
+#include <stdio.h>
 #include <string.h>
 
 static DS3231_Time_t   s_now;
@@ -27,6 +32,24 @@ static bool            s_rtc_available;
 static RessSnapshot_t  s_snap;      /* most recent snapshot */
 static RessSnapshot_t  s_replay_snap;
 static uint32_t        s_last_seq;
+
+/* Recording and sending are driven by the STM32, not by the ESP32. */
+#define DEFAULT_INTERVAL_MIN  1U
+#define SEND_ACK_TIMEOUT_MS   30000UL
+#define SEND_RETRY_MS         10000UL
+#define SEND_GAP_MS           500UL
+#define SD_COPY_GAP_MS        100UL    /* between records copied to the card */
+#define SD_RETRY_MS           10000UL
+
+static uint16_t        s_interval_min = DEFAULT_INTERVAL_MIN;
+static uint32_t        s_last_bucket;      /* interval already recorded */
+static bool            s_config_dirty;     /* setup accepted, not yet stored */
+static uint32_t        s_inflight_seq;     /* sent, waiting for $ACK,TELE */
+static uint32_t        s_inflight_tick;
+static uint32_t        s_next_send_tick;
+static uint32_t        s_next_copy_tick;   /* SD card writer */
+static bool            s_inflight_old;     /* from the previous SD card queue */
+static bool            s_old_queue_empty;
 
 #define UNIX_EPOCH_2026_UTC  1767225600UL
 
@@ -224,45 +247,138 @@ static bool SnapshotAndLog(uint32_t scheduled_epoch, int16_t rssi, uint32_t upti
                            const char *fw_version)
 {
     TakeSnapshot(scheduled_epoch, rssi, uptime, fw_version);
-    return DataLogger_WriteSnapshot(&s_snap);
+    if (FlashQueue_Push(&s_snap))
+    {
+        s_next_send_tick = s_next_copy_tick = HAL_GetTick();
+        return true;
+    }
+
+    /* Flash unusable: keep the archive, and offer the record to MQTT once. */
+    RESS_LOG("APP", "flash queue unavailable: writing straight to SD");
+    const EspStatus_t *esp = EspWatch_Status();
+    if (esp != NULL && esp->mqtt) (void)ESP_Bridge_SendSnapshot(&s_snap);
+    return DataLogger_WriteCsv(&s_snap);
+}
+
+static bool DataWaiting(void)
+{
+    return FlashQueue_Waiting(FQ_MQTT) > 0U || (s_inflight_old && s_inflight_seq != 0U);
 }
 
 /* ------------------------------------------------------------------------- */
 /* ESP32 bridge handlers                                                      */
 /* ------------------------------------------------------------------------- */
 
-static void OnReqTele(uint32_t scheduled_epoch, int16_t rssi, uint32_t uptime,
-                      const char *fw_version)
+static void OnStat(const EspStatus_t *status)
 {
-    if (CM_GetEnabledDeviceCount() == 0U)
+    const EspStatus_t *before = EspWatch_Status();
+    if (status->mqtt && (before == NULL || !before->mqtt))
     {
-        RESS_LOG("APP", "telemetry request ignored: no configured Modbus device");
+        s_next_send_tick = HAL_GetTick(); /* broker is back: send at once */
+    }
+    EspWatch_OnHeartbeat(status);
+
+    if (status->interval_min >= 1U && status->interval_min <= 1440U &&
+        status->interval_min != s_interval_min)
+    {
+        s_interval_min = status->interval_min;
+        s_last_bucket = 0U;
+        (void)Settings_SaveInterval(s_interval_min);
+        RESS_LOG("APP", "record interval is now %u min", (unsigned)s_interval_min);
+    }
+    (void)ESP_Bridge_SendStatAck(CM_GetRevision(), DataWaiting(), EspWatch_ResetCount());
+}
+
+static void OnConfigApplied(void)
+{
+    s_config_dirty = true; /* stored from the main loop, after the ACK is out */
+}
+
+/* One record per interval boundary (:00, :05 ... for 5 minutes), taken from the
+ * STM32's own clock. It does not matter whether the ESP32 is running. */
+static void RecordOnSchedule(void)
+{
+    if (!s_time_valid || s_now.year < 2026U || CM_GetEnabledDeviceCount() == 0U) return;
+
+    uint32_t interval_s = (uint32_t)s_interval_min * 60UL;
+    uint32_t bucket = (UNIX_EPOCH_2026_UTC + SecondsSince2026(&s_now)) / interval_s;
+    if (s_last_bucket == 0U || bucket + 1U < s_last_bucket)
+    {
+        s_last_bucket = bucket; /* start, or the clock was set back */
         return;
     }
+    if (bucket <= s_last_bucket) return;
+    s_last_bucket = bucket;
 
-    /* The ESP32 poll interval (Telemetry Send Interval) is the log interval:
-     * every request = one fresh snapshot = one SD row = one telemetry batch. */
-    if (SnapshotAndLog(scheduled_epoch, rssi, uptime, fw_version))
+    const EspStatus_t *esp = EspWatch_Status(); /* for the gateway health block */
+    if (!SnapshotAndLog(bucket * interval_s, esp != NULL ? esp->rssi : 0,
+                        esp != NULL ? esp->uptime_s : 0U, esp != NULL ? esp->fw : NULL))
     {
-        (void)ESP_Bridge_SendSnapshot(&s_snap);
-    }
-    else
-    {
-        RESS_LOG("APP", "telemetry not sent because durable SD write failed");
+        RESS_LOG("APP", "record not stored");
     }
 }
 
-static void OnReqPending(void)
+/* The SD card is a second reader of the flash queue: one record per pass, so
+ * Modbus and the ESP32 keep running while a missing card catches up. */
+static void CopyToSd(void)
 {
-    if (DataLogger_LoadOldestPending(&s_replay_snap))
+    uint32_t tick = HAL_GetTick();
+    if ((int32_t)(tick - s_next_copy_tick) < 0 || !FlashQueue_Ready()) return;
+    if (FlashQueue_Waiting(FQ_SD) == 0U && !FlashQueue_CopyingAll()) return;
+
+    HAL_IWDG_Refresh(&hiwdg);
+    FQ_Result_t r = FlashQueue_Peek(FQ_SD, &s_replay_snap);
+    if (r != FQ_OK)
     {
-        RESS_LOG("APP", "replaying oldest pending seq=%lu", (unsigned long)s_replay_snap.seq);
-        (void)ESP_Bridge_SendSnapshot(&s_replay_snap);
+        s_next_copy_tick = tick + (r == FQ_BUSY ? 20UL : 1000UL);
+        return;
     }
-    else
+    if (!DataLogger_WriteCsv(&s_replay_snap))
     {
-        (void)ESP_Bridge_SendPendingNone();
+        s_next_copy_tick = HAL_GetTick() + SD_RETRY_MS; /* stays in the queue */
+        return;
     }
+    FlashQueue_Done(FQ_SD, s_replay_snap.seq);
+    s_next_copy_tick = HAL_GetTick() + SD_COPY_GAP_MS;
+}
+
+/* Push the oldest queued record to the ESP32, one at a time. */
+static void SendQueued(void)
+{
+    uint32_t tick = HAL_GetTick();
+    if (s_inflight_seq != 0U)
+    {
+        if (tick - s_inflight_tick < SEND_ACK_TIMEOUT_MS) return;
+        RESS_LOG("APP", "no ACK for seq=%lu, will resend", (unsigned long)s_inflight_seq);
+        s_inflight_seq = 0U;
+        s_next_send_tick = tick;
+    }
+
+    const EspStatus_t *esp = EspWatch_Status();
+    if (esp == NULL || !esp->mqtt || (int32_t)(tick - s_next_send_tick) < 0) return;
+
+    HAL_IWDG_Refresh(&hiwdg);
+    bool old = false;
+    /* Records the previous firmware left on the SD card go first. */
+    if (!s_old_queue_empty && DataLogger_IsMounted())
+    {
+        old = DataLogger_LoadOldestPending(&s_replay_snap);
+        s_old_queue_empty = !old;
+    }
+    if (!old)
+    {
+        FQ_Result_t r = FlashQueue_Peek(FQ_MQTT, &s_replay_snap);
+        if (r != FQ_OK)
+        {
+            s_next_send_tick = tick + (r == FQ_BUSY ? 20UL : 1000UL);
+            return;
+        }
+    }
+    s_inflight_old = old;
+    s_inflight_seq = s_replay_snap.seq;
+    s_inflight_tick = tick;
+    RESS_LOG("APP", "sending seq=%lu", (unsigned long)s_replay_snap.seq);
+    (void)ESP_Bridge_SendSnapshot(&s_replay_snap);
 }
 
 static int OnCmdRelay(uint8_t channel, uint8_t state)
@@ -290,6 +406,11 @@ static void OnCmdGoodWe(bool enabled)
 
 static void OnAckTele(uint32_t seq, bool success)
 {
+    if (seq == s_inflight_seq && seq != 0U)
+    {
+        s_inflight_seq = 0U;
+        s_next_send_tick = HAL_GetTick() + (success ? SEND_GAP_MS : SEND_RETRY_MS);
+    }
     if (!success)
     {
         RESS_LOG("APP", "ESP32 reported publish FAILED for seq=%lu", (unsigned long)seq);
@@ -300,7 +421,9 @@ static void OnAckTele(uint32_t seq, bool success)
     {
         s_snap.sent = true;
     }
-    (void)DataLogger_MarkSent(seq);
+    if (s_inflight_old) (void)DataLogger_MarkSent(seq);
+    else FlashQueue_Done(FQ_MQTT, seq);
+    EspWatch_OnPublished();
 }
 
 static bool OnCmdTime(uint16_t year, uint8_t month, uint8_t date,
@@ -324,8 +447,8 @@ static bool OnCmdTime(uint16_t year, uint8_t month, uint8_t date,
 
 static const ESP_Handlers_t s_handlers =
 {
-    .on_req_tele = OnReqTele,
-    .on_req_pending = OnReqPending,
+    .on_stat = OnStat,
+    .on_config_applied = OnConfigApplied,
     .on_cmd_relay = OnCmdRelay,
     .on_cmd_goodwe = OnCmdGoodWe,
     .on_cmd_inv = OnCmdInv,
@@ -383,12 +506,17 @@ void RESS_App_Init(void)
     Modbus_InitChannel(1U, &huart1);
     Modbus_InitChannel(2U, &huart6);
     CM_Init();
+    Settings_Init();
+    (void)Settings_LoadConfig(); /* poll and record without waiting for the ESP32 */
+    s_interval_min = Settings_LoadInterval(DEFAULT_INTERVAL_MIN);
 
     DataLogger_Init();
+    EspWatch_Init();
     ESP_Bridge_Init(&huart2, &s_handlers);
     s_last_time_req = HAL_GetTick() - 5000U; /* ask for the time right away */
 
     Health_BootProbe();
+    (void)FlashQueue_Init(); /* after the probe: nothing may be erasing during it */
 
     RESS_LOG("APP", "ready. Console commands: HELP");
 }
@@ -399,6 +527,17 @@ void RESS_App_Process(void)
     RefreshTime();
     ESP_Bridge_Process();
 
+    if (s_config_dirty)
+    {
+        s_config_dirty = false;
+        (void)Settings_SaveConfig();
+    }
+    FlashQueue_Process();
+    RecordOnSchedule();
+    CopyToSd();
+    SendQueued();
+    EspWatch_Process(DataWaiting());
+
     /* No valid time yet: keep asking the ESP32 (it answers with $CMD,TIME). */
     uint32_t tick = HAL_GetTick();
     if (!s_time_valid && (tick - s_last_time_req) >= 5000U)
@@ -406,6 +545,23 @@ void RESS_App_Process(void)
         s_last_time_req = tick;
         (void)ESP_Bridge_SendReqTime();
     }
+}
+
+void RESS_App_PrintLink(void)
+{
+    printf("\r\nRECORDING:\r\n");
+    printf("  interval      : %u min, setup revision %lu (%u device(s))\r\n",
+           (unsigned)s_interval_min, (unsigned long)CM_GetRevision(),
+           (unsigned)CM_GetEnabledDeviceCount());
+    printf("  clock         : %s\r\n", s_time_valid ? "OK" : "NOT SET, nothing is recorded");
+    if (!FlashQueue_Ready())
+    {
+        printf("  flash queue   : NOT AVAILABLE (records go straight to SD)\r\n");
+        return;
+    }
+    printf("  waiting MQTT  : %lu record(s)\r\n", (unsigned long)FlashQueue_Waiting(FQ_MQTT));
+    printf("  waiting SD    : %lu record(s)%s\r\n", (unsigned long)FlashQueue_Waiting(FQ_SD),
+           FlashQueue_CopyingAll() ? " (copying everything)" : "");
 }
 
 void RESS_App_PrintMeter(void)
@@ -421,6 +577,11 @@ void RESS_App_PrintInverters(void)
 
 void RESS_App_LogNow(void)
 {
+    if (CM_GetEnabledDeviceCount() == 0U)
+    {
+        RESS_LOG("APP", "nothing to record: no configured Modbus device");
+        return;
+    }
     (void)SnapshotAndLog(0U, 0, 0U, NULL);
 }
 

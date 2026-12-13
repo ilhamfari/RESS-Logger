@@ -70,6 +70,9 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Core/Src/relay.c
     Core/Src/datalogger.c
     Core/Src/esp_bridge.c
+    Core/Src/esp_watch.c
+    Core/Src/flash_queue.c
+    Core/Src/settings_store.c
     Core/Src/ress_app.c
     Drivers/W5500/ioLibrary_Driver/Ethernet/W5500/w5500.c
     Drivers/W5500/ioLibrary_Driver/Ethernet/socket.c

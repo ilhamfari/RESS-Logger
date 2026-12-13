@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define CM_MAX_DEVICES          2U
+#define CM_MAX_DEVICES          3U
 #define CM_MAX_POINTS           48U
 #define CM_MAX_READ_REGS        64U
 #define CM_MAX_READ_PLANS       48U
@@ -175,10 +175,29 @@ bool CM_StagePoint(uint32_t revision, uint8_t slot, uint8_t index,
                    const CM_PointConfig_t *point);
 bool CM_StageCommit(uint32_t revision, char *reason, uint16_t reason_size);
 
+/* Restoring a stored setup: CM_StageBegin(), fill each slot's buffer and call
+ * CM_StageSlotDone(), then CM_StageCommit(). */
+CM_DeviceConfig_t *CM_StageSlot(uint8_t slot);
+bool CM_StageSlotDone(uint8_t slot);
+/* The active setup of one slot, for storing it. */
+const CM_DeviceConfig_t *CM_GetDeviceConfig(uint8_t slot);
+
 uint32_t CM_GetRevision(void);
 uint8_t CM_GetEnabledDeviceCount(void);
 bool CM_GetSnapshot(CM_Snapshot_t *out);
 bool CM_GetDeviceOnline(uint8_t slot);
+
+/* Read-only view of an enabled device's current values, without copying them.
+ * Valid until the next Modbus poll or configuration change. */
+typedef struct
+{
+    const char *device_key;
+    bool online;
+    uint8_t point_count;
+    const CM_PointConfig_t *points;
+    const CM_PointValue_t *values;
+} CM_DeviceView_t;
+bool CM_GetDeviceView(uint8_t slot, CM_DeviceView_t *view);
 void CM_PrintStatus(void);
 
 #ifdef __cplusplus

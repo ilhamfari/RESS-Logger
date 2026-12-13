@@ -8,12 +8,26 @@ static RelayState s_latest_relay;
 
 static SnapshotCallback s_snapshot_cb = nullptr;
 static RelayAckCallback s_relay_ack_cb = nullptr;
-static PendingEmptyCallback s_pending_empty_cb = nullptr;
 static void (*s_time_req_cb)() = nullptr;
 static bool s_time_acked = false;
+static uint32_t s_last_frame_ms = 0;
 static uint32_t s_config_ack_counter = 0;
 static bool s_config_ack_ok = false;
 static char s_config_ack_name[16] = {0};
+static uint32_t s_raw_id = 0;      /* request we are waiting for */
+static bool s_raw_done = false;
+static bool s_raw_ok = false;
+static String s_raw_result;
+
+static uint32_t s_stm_revision = 0;
+static uint32_t s_stm_resets = 0;
+static bool s_stm_waiting = false;
+static uint32_t s_stm_status_ms = 0;  /* last $ACK,STAT; 0 = never */
+
+static GenericDeviceTelemetry s_live[MODBUS_DEVICE_SLOTS];
+static uint32_t s_live_ms = 0;       /* when s_live was filled; 0 = never */
+static uint32_t s_live_req_ms = 0;
+static bool s_in_live = false;       /* between DATA,LIVE and DATA,LIVEEND */
 
 static char s_rx_buf[512];
 static size_t s_rx_len = 0;
@@ -77,6 +91,10 @@ void STM32UARTBridge::init() {
     memset(&s_latest_snap, 0, sizeof(s_latest_snap));
     memset(&s_latest_relay, 0, sizeof(s_latest_relay));
 
+    /* A snapshot is one burst of a line per point (several KB). The default
+     * 256-byte buffer overflows whenever the loop is busy for a few tens of ms,
+     * which loses values or the whole snapshot. Must be set before begin(). */
+    Serial1.setRxBufferSize(8192);
     Serial1.begin(STM32_BAUD_RATE, SERIAL_8N1, STM32_RX_PIN, STM32_TX_PIN);
     Serial.printf("[STM32] UART link initialized on RX=%d, TX=%d @ %d baud\r\n",
                   STM32_RX_PIN, STM32_TX_PIN, STM32_BAUD_RATE);
@@ -90,12 +108,12 @@ void STM32UARTBridge::setOnRelayAck(RelayAckCallback cb) {
     s_relay_ack_cb = cb;
 }
 
-void STM32UARTBridge::setOnPendingEmpty(PendingEmptyCallback cb) {
-    s_pending_empty_cb = cb;
-}
-
 bool STM32UARTBridge::isTimeAcked() {
     return s_time_acked;
+}
+
+int32_t STM32UARTBridge::secondsSinceLastFrame() {
+    return s_last_frame_ms == 0 ? -1 : static_cast<int32_t>((millis() - s_last_frame_ms) / 1000UL);
 }
 
 void STM32UARTBridge::setOnTimeRequest(void (*cb)()) {
@@ -109,16 +127,6 @@ const TelemetrySnapshot& STM32UARTBridge::getLatestSnapshot() {
 const RelayState& STM32UARTBridge::getLatestRelay() {
     return s_latest_relay;
 }
-
-bool STM32UARTBridge::requestTelemetry(uint32_t scheduled_epoch, int16_t rssi,
-                                       uint32_t uptime, const char *fw_version) {
-    char payload[96];
-    snprintf(payload, sizeof(payload), "REQ,TELE,%lu,%d,%lu,%s", (unsigned long)scheduled_epoch,
-             (int)rssi, (unsigned long)uptime, fw_version ? fw_version : "NA");
-    return sendFrame(payload);
-}
-
-bool STM32UARTBridge::requestPending() { return sendFrame("REQ,PENDING"); }
 
 bool STM32UARTBridge::sendAckTelemetry(uint32_t seq, bool success) {
     char payload[64];
@@ -174,6 +182,24 @@ bool STM32UARTBridge::sendModbusConfig(const ModbusSystemConfig &config) {
     }
     snprintf(payload, sizeof(payload), "CMD,CFGEND,%lu", (unsigned long)config.revision);
     return sendConfigFrameAndWait(payload, "CFG");
+}
+
+bool STM32UARTBridge::rawRequest(uint8_t channel, uint32_t baud, uint8_t format,
+                                 const char *hex, bool &ok, String &result) {
+    char payload[96];
+    snprintf(payload, sizeof(payload), "CMD,RAW,%lu,%u,%lu,%u,%s", (unsigned long)++s_raw_id,
+             (unsigned)channel, (unsigned long)baud, (unsigned)format, hex);
+    s_raw_done = false;
+    if (!sendFrame(payload)) return false;
+    const uint32_t started = millis();
+    while (!s_raw_done && millis() - started < 2500UL) {
+        process();
+        delay(1);
+    }
+    if (!s_raw_done) return false;
+    ok = s_raw_ok;
+    result = s_raw_result;
+    return true;
 }
 
 bool STM32UARTBridge::sendTimeSync(uint16_t year, uint8_t month, uint8_t date,
@@ -350,7 +376,11 @@ void STM32UARTBridge::handleLine(char *line) {
         return;
     }
 
-    Serial.printf("[STM32-RX] %s\r\n", line);
+    /* Live-view lines repeat every few seconds: keep them off the console. */
+    if (strncmp(line, "DATA,BEGIN", 10) == 0) s_in_live = false;
+    if (!s_in_live && strncmp(line, "DATA,LIVE", 9) != 0 && strncmp(line, "ACK,STAT", 8) != 0) {
+        Serial.printf("[STM32-RX] %s\r\n", line);
+    }
 
     char *tokens[24];
     size_t count = 0;
@@ -372,6 +402,18 @@ void STM32UARTBridge::handleLine(char *line) {
             s_current_snap.epoch = strtoul(tokens[3], nullptr, 10);
             s_current_snap.replayed = atoi(tokens[4]) != 0;
             if (count >= 6) s_current_snap.config_revision = strtoul(tokens[5], nullptr, 10);
+        } else if (strcmp(tokens[1], "LIVE") == 0) {
+            /* The STM32 sends each block in one go, so a live block can share
+             * the staging buffer with the logged snapshot. */
+            memset(&s_current_snap, 0, sizeof(s_current_snap));
+            s_in_live = true;
+        } else if (strcmp(tokens[1], "LIVEEND") == 0) {
+            if (s_in_live) {
+                memcpy(s_live, s_current_snap.modbus, sizeof(s_live));
+                s_live_ms = millis() | 1U;
+                s_in_live = false;
+                memset(&s_current_snap, 0, sizeof(s_current_snap));
+            }
         } else if (strcmp(tokens[1], "DEV") == 0 && count >= 6) {
             uint8_t slot = static_cast<uint8_t>(atoi(tokens[3]));
             if (slot < MODBUS_DEVICE_SLOTS) {
@@ -431,7 +473,15 @@ void STM32UARTBridge::handleLine(char *line) {
         // ERR,INV,<action>,<REASON>,<detail>
         InverterControl::onStm32Result((uint8_t)atoi(tokens[2]), false, tokens[3], tokens[4]);
     } else if ((strcmp(tokens[0], "ACK") == 0 || strcmp(tokens[0], "ERR") == 0) &&
-               (strcmp(tokens[1], "CFGBEGIN") == 0 || strcmp(tokens[1], "CFGDEV") == 0 ||
+               strcmp(tokens[1], "RAW") == 0 && count >= 4) {
+        // ACK,RAW,<id>,<response hex> or ERR,RAW,<id>,<reason>
+        if (strtoul(tokens[2], nullptr, 10) == s_raw_id) {
+            s_raw_ok = strcmp(tokens[0], "ACK") == 0;
+            s_raw_result = tokens[3];
+            s_raw_done = true;
+        }
+    } else if ((strcmp(tokens[0], "ACK") == 0 || strcmp(tokens[0], "ERR") == 0) &&
+               (strcmp(tokens[1], "CFGBEGIN") == 0 ||strcmp(tokens[1], "CFGDEV") == 0 ||
                 strcmp(tokens[1], "CFGPT") == 0 || strcmp(tokens[1], "CFG") == 0)) {
         s_config_ack_ok = strcmp(tokens[0], "ACK") == 0;
         strlcpy(s_config_ack_name, tokens[1], sizeof(s_config_ack_name));
@@ -451,9 +501,12 @@ void STM32UARTBridge::handleLine(char *line) {
                 s_relay_ack_cb(ch, state);
             }
         }
-    } else if (strcmp(tokens[0], "ACK") == 0 && strcmp(tokens[1], "PENDING") == 0 &&
-               count >= 3 && strcmp(tokens[2], "NONE") == 0) {
-        if (s_pending_empty_cb) s_pending_empty_cb();
+    } else if (strcmp(tokens[0], "ACK") == 0 && strcmp(tokens[1], "STAT") == 0 && count >= 5) {
+        // ACK,STAT,<config revision>,<records waiting>,<ESP32 resets>
+        s_stm_revision = strtoul(tokens[2], nullptr, 10);
+        s_stm_waiting = atoi(tokens[3]) != 0;
+        s_stm_resets = strtoul(tokens[4], nullptr, 10);
+        s_stm_status_ms = millis() | 1U;
     } else if (strcmp(tokens[0], "ACK") == 0 && strcmp(tokens[1], "TIME") == 0) {
         s_time_acked = true;
         Serial.println("[STM32-RX] Time synchronization confirmed by STM32 ($ACK,TIME)");
@@ -467,6 +520,31 @@ void STM32UARTBridge::handleLine(char *line) {
     }
 }
 
+void STM32UARTBridge::sendStatus(const char *payload) {
+    char buf[160];
+    int n = snprintf(buf, sizeof(buf), "$%s*%02X\r\n", payload, calcChecksum(payload));
+    if (n > 0 && (size_t)n < sizeof(buf)) Serial1.write((const uint8_t *)buf, n);
+}
+
+bool STM32UARTBridge::getStmStatus(uint32_t &revision, bool &waiting, uint32_t &resets) {
+    if (s_stm_status_ms == 0 || millis() - s_stm_status_ms > 35000UL) return false;
+    revision = s_stm_revision;
+    waiting = s_stm_waiting;
+    resets = s_stm_resets;
+    return true;
+}
+
+void STM32UARTBridge::requestLive() {
+    const uint32_t now = millis();
+    if (s_live_req_ms != 0 && now - s_live_req_ms < 2500UL) return;
+    s_live_req_ms = now | 1U;
+    sendStatus("REQ,LIVE");  // repeats while the page is open: not logged
+}
+
+const GenericDeviceTelemetry *STM32UARTBridge::getLiveDevices() {
+    return (s_live_ms != 0 && millis() - s_live_ms < 10000UL) ? s_live : nullptr;
+}
+
 void STM32UARTBridge::process() {
     while (Serial1.available()) {
         char c = (char)Serial1.read();
@@ -478,6 +556,7 @@ void STM32UARTBridge::process() {
         } else if (c == '\n') {
             s_rx_buf[s_rx_len] = '\0';
             s_in_frame = false;
+            s_last_frame_ms = millis() | 1U;
             handleLine(s_rx_buf);
         } else if (s_rx_len < sizeof(s_rx_buf) - 1) {
             s_rx_buf[s_rx_len++] = c;

@@ -2,6 +2,7 @@
 #include "iwdg.h"
 #include "ress_util.h"
 #include "configurable_modbus.h"
+#include "modbus_core.h"
 #include "ress_config.h"
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +40,8 @@ static uint8_t Xor(const char *s, size_t len)
     return x;
 }
 
+static bool s_quiet; /* suppresses the console copy of live-view frames */
+
 static bool SendFrame(const char *payload)
 {
     int n = snprintf(s_tx, sizeof(s_tx), "$%s*%02X\r\n", payload,
@@ -57,7 +60,7 @@ static bool SendFrame(const char *payload)
     }
 
     /* strip CRLF for the debug print */
-    RESS_LOG("ESP", "TX %.*s", n - 2, s_tx);
+    if (!s_quiet) RESS_LOG("ESP", "TX %.*s", n - 2, s_tx);
     return true;
 }
 
@@ -115,8 +118,97 @@ void ESP_Bridge_Init(UART_HandleTypeDef *huart, const ESP_Handlers_t *handlers)
 }
 
 /* ------------------------------------------------------------------------- */
+/* "Test a request" from the web page                                         */
+/* ------------------------------------------------------------------------- */
+
+/* CMD,RAW,<id>,<channel 0..2>,<baud>,<format>,<request hex without CRC>
+ * Only the read functions 01..04 are passed on: the web page has no login, so
+ * a write here would let anyone on the network control the inverter. */
+static void HandleRawRequest(char *tok[])
+{
+    static uint8_t rx[5U + 2U * CM_MAX_READ_REGS];
+    static char reply[2U * sizeof(rx) + 24U];
+    uint8_t tx[16];
+    uint16_t rx_len = 0U;
+    unsigned long id = strtoul(tok[2], NULL, 10);
+    int n = MbCore_BuildRawRequest(tok[6], tx, sizeof(tx));
+    uint16_t quantity = (n == 8) ? (uint16_t)(((uint16_t)tx[4] << 8) | tx[5]) : 0U;
+    const char *error = NULL;
+
+    if (n != 8 || tx[0] == 0U || tx[0] > 247U || tx[1] < 1U || tx[1] > 4U ||
+        quantity == 0U || quantity > CM_MAX_READ_REGS)
+    {
+        error = "INVALID";
+    }
+    else if (!Modbus_SelectChannel((uint8_t)strtoul(tok[3], NULL, 10)))
+    {
+        error = "NOPORT";
+    }
+    else
+    {
+        Modbus_SetLineSettings((uint32_t)strtoul(tok[4], NULL, 10),
+                               (ModbusFormat_t)strtoul(tok[5], NULL, 10));
+        HAL_IWDG_Refresh(&hiwdg);
+        if (Modbus_RawTransaction((uint8_t)strtoul(tok[3], NULL, 10), tx, (uint16_t)n,
+                                  rx, sizeof(rx), &rx_len, 500U) != MB_OK)
+        {
+            error = "TIMEOUT";
+        }
+        HAL_IWDG_Refresh(&hiwdg);
+    }
+
+    if (error != NULL)
+    {
+        snprintf(reply, sizeof(reply), "ERR,RAW,%lu,%s", id, error);
+    }
+    else
+    {
+        int pos = snprintf(reply, sizeof(reply), "ACK,RAW,%lu,", id);
+        for (uint16_t i = 0U; i < rx_len; i++)
+        {
+            pos += snprintf(&reply[pos], sizeof(reply) - (size_t)pos, "%02X", rx[i]);
+        }
+    }
+    SendFrame(reply);
+}
+
+/* ------------------------------------------------------------------------- */
 /* Frame dispatch                                                             */
 /* ------------------------------------------------------------------------- */
+
+static void SendLive(void);
+
+/* STAT,ESP,<up>,<reset>,<wifi>,<rssi>,<mqtt>,<ap>,<ota>,<heap>,<pubage>,<interval>,<fw> */
+static void HandleStatus(char *line)
+{
+    char *tok[13];
+    size_t nt = 0;
+    char *p = line;
+    while (nt < 13U)
+    {
+        tok[nt++] = p;
+        char *comma = strchr(p, ',');
+        if (comma == NULL) break;
+        *comma = '\0';
+        p = comma + 1;
+    }
+    if (nt < 13U || strcmp(tok[1], "ESP") != 0 || s_h.on_stat == NULL) return;
+
+    EspStatus_t st;
+    memset(&st, 0, sizeof(st));
+    st.uptime_s = (uint32_t)strtoul(tok[2], NULL, 10);
+    snprintf(st.reset_reason, sizeof(st.reset_reason), "%s", tok[3]);
+    st.wifi = atoi(tok[4]) != 0;
+    st.rssi = (int16_t)atoi(tok[5]);
+    st.mqtt = atoi(tok[6]) != 0;
+    st.ap_clients = (uint8_t)atoi(tok[7]);
+    st.ota_busy = atoi(tok[8]) != 0;
+    st.heap = (uint32_t)strtoul(tok[9], NULL, 10);
+    st.publish_age_s = (int32_t)strtol(tok[10], NULL, 10);
+    st.interval_min = (uint16_t)strtoul(tok[11], NULL, 10);
+    snprintf(st.fw, sizeof(st.fw), "%s", tok[12]);
+    s_h.on_stat(&st);
+}
 
 static void HandleFrame(char *line)
 {
@@ -146,6 +238,18 @@ static void HandleFrame(char *line)
         return;
     }
     *star = '\0';
+
+    if (strcmp(line, "REQ,LIVE") == 0)
+    {
+        SendLive();
+        return;
+    }
+
+    if (strncmp(line, "STAT,", 5) == 0) /* every 10 s: not logged */
+    {
+        HandleStatus(line);
+        return;
+    }
 
     RESS_LOG("ESP", "RX %s", line);
 
@@ -219,6 +323,11 @@ static void HandleFrame(char *line)
         snprintf(response, sizeof(response), "%s,CFG,%lu,%s", ok ? "ACK" : "ERR",
                  (unsigned long)rev, reason);
         SendFrame(response);
+        if (ok && s_h.on_config_applied != NULL) s_h.on_config_applied();
+    }
+    else if (strcmp(tok[0], "CMD") == 0 && nt >= 7U && strcmp(tok[1], "RAW") == 0)
+    {
+        HandleRawRequest(tok);
     }
     else if (strcmp(tok[0], "CMD") == 0 && nt >= 3U && strcmp(tok[1], "INV") == 0)
     {
@@ -245,21 +354,6 @@ static void HandleFrame(char *line)
             snprintf(reply, sizeof(reply), "ERR,INV,%d,%s,%s", action, res.reason, res.detail);
         }
         SendFrame(reply);
-    }
-    else if (strcmp(tok[0], "REQ") == 0 && nt >= 2U && strcmp(tok[1], "TELE") == 0)
-    {
-        if (s_h.on_req_tele != NULL)
-        {
-            uint32_t scheduled_epoch = (nt >= 3U) ? (uint32_t)strtoul(tok[2], NULL, 10) : 0U;
-            int16_t rssi = (nt >= 4U) ? (int16_t)strtol(tok[3], NULL, 10) : 0;
-            uint32_t uptime = (nt >= 5U) ? (uint32_t)strtoul(tok[4], NULL, 10) : 0U;
-            const char *fw = (nt >= 6U) ? tok[5] : "";
-            s_h.on_req_tele(scheduled_epoch, rssi, uptime, fw);
-        }
-    }
-    else if (strcmp(tok[0], "REQ") == 0 && nt >= 2U && strcmp(tok[1], "PENDING") == 0)
-    {
-        if (s_h.on_req_pending != NULL) s_h.on_req_pending();
     }
     else if (strcmp(tok[0], "CMD") == 0 && nt >= 4U && strcmp(tok[1], "RELAY") == 0)
     {
@@ -384,9 +478,16 @@ bool ESP_Bridge_SendReqTime(void)
     return SendFrame("REQ,TIME");
 }
 
-bool ESP_Bridge_SendPendingNone(void)
+bool ESP_Bridge_SendStatAck(uint32_t revision, bool data_waiting, uint32_t resets)
 {
-    return s_huart != NULL && SendFrame("ACK,PENDING,NONE");
+    char payload[48];
+    if (s_huart == NULL) return false;
+    snprintf(payload, sizeof(payload), "ACK,STAT,%lu,%u,%lu", (unsigned long)revision,
+             data_waiting ? 1U : 0U, (unsigned long)resets);
+    s_quiet = true;
+    bool ok = SendFrame(payload);
+    s_quiet = false;
+    return ok;
 }
 
 static bool SendGroup(const char *name, uint32_t seq, char *field[], size_t first, size_t count)
@@ -417,6 +518,58 @@ static void HexEncode(const char *src, char *dst, size_t dst_size)
     dst[pos] = '\0';
 }
 
+/* One DATA,DEV line, then one DATA,VAL line per valid published point. */
+static bool SendDevice(uint32_t seq, uint8_t slot, const char *key, bool online, uint8_t count,
+                       const CM_PointConfig_t *points, const CM_PointValue_t *values)
+{
+    char payload[TX_BUF_SIZE];
+    snprintf(payload, sizeof(payload), "DATA,DEV,%lu,%u,%s,%u", (unsigned long)seq,
+             (unsigned)slot, key, online ? 1U : 0U);
+    bool ok = SendFrame(payload);
+
+    for (uint8_t i = 0U; online && i < count; i++)
+    {
+        const CM_PointConfig_t *cfg = &points[i];
+        const CM_PointValue_t *v = &values[i];
+        if (!cfg->enabled || !cfg->publish || !v->valid) continue;
+
+        char value[CM_TEXT_LENGTH * 2U + 1U];
+        char type = '?';
+        switch (v->type)
+        {
+        case CM_VALUE_U32:
+            type = 'U'; snprintf(value, sizeof(value), "%lu", (unsigned long)v->value.u32); break;
+        case CM_VALUE_I32:
+            type = 'I'; snprintf(value, sizeof(value), "%ld", (long)v->value.i32); break;
+        case CM_VALUE_FLOAT:
+            type = 'F'; RESS_FmtFixed(value, sizeof(value), v->value.real, v->decimals); break;
+        case CM_VALUE_TEXT:
+            type = 'S'; HexEncode(v->value.text, value, sizeof(value)); break;
+        default: continue;
+        }
+        snprintf(payload, sizeof(payload), "DATA,VAL,%lu,%u,%s,%c,%s", (unsigned long)seq,
+                 (unsigned)slot, cfg->key, type, value);
+        ok &= SendFrame(payload);
+    }
+    return ok;
+}
+
+/* REQ,LIVE: current values for the open web page. No SD write, no MQTT, and no
+ * console log, because it repeats every few seconds. */
+static void SendLive(void)
+{
+    s_quiet = true;
+    (void)SendFrame("DATA,LIVE");
+    for (uint8_t slot = 0U; slot < CM_MAX_DEVICES; slot++)
+    {
+        CM_DeviceView_t d;
+        if (!CM_GetDeviceView(slot, &d)) continue;
+        (void)SendDevice(0U, slot, d.device_key, d.online, d.point_count, d.points, d.values);
+    }
+    (void)SendFrame("DATA,LIVEEND");
+    s_quiet = false;
+}
+
 static bool SendGenericSnapshot(const RessSnapshot_t *s)
 {
     char payload[TX_BUF_SIZE];
@@ -431,34 +584,8 @@ static bool SendGenericSnapshot(const RessSnapshot_t *s)
     {
         const CM_DeviceSnapshot_t *d = &s->modbus.devices[slot];
         if (!d->enabled) continue;
-        snprintf(payload, sizeof(payload), "DATA,DEV,%lu,%u,%s,%u", (unsigned long)s->seq,
-                 (unsigned)slot, d->device_key, d->online ? 1U : 0U);
-        ok &= SendFrame(payload);
-
-        for (uint8_t i = 0U; i < d->point_count; i++)
-        {
-            const CM_PointConfig_t *cfg = &d->points[i];
-            const CM_PointValue_t *v = &d->values[i];
-            if (!cfg->enabled || !cfg->publish || !v->valid) continue;
-
-            char value[CM_TEXT_LENGTH * 2U + 1U];
-            char type = '?';
-            switch (v->type)
-            {
-            case CM_VALUE_U32:
-                type = 'U'; snprintf(value, sizeof(value), "%lu", (unsigned long)v->value.u32); break;
-            case CM_VALUE_I32:
-                type = 'I'; snprintf(value, sizeof(value), "%ld", (long)v->value.i32); break;
-            case CM_VALUE_FLOAT:
-                type = 'F'; RESS_FmtFixed(value, sizeof(value), v->value.real, v->decimals); break;
-            case CM_VALUE_TEXT:
-                type = 'S'; HexEncode(v->value.text, value, sizeof(value)); break;
-            default: continue;
-            }
-            snprintf(payload, sizeof(payload), "DATA,VAL,%lu,%u,%s,%c,%s", (unsigned long)s->seq,
-                     (unsigned)slot, cfg->key, type, value);
-            ok &= SendFrame(payload);
-        }
+        ok &= SendDevice(s->seq, slot, d->device_key, d->online, d->point_count,
+                         d->points, d->values);
     }
 
     if (s->gateway_health_valid)

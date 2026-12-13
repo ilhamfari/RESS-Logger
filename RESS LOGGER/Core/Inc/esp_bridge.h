@@ -4,18 +4,21 @@
   *          Frames: '$' <payload> '*' <XX> "\r\n", XX = two hex digits,
   *          XOR of every character between '$' and '*'.
   *
-  *   ESP32 -> STM32:  $REQ,TELE,<epoch>,<rssi>,<uptime>,<fw>
-  *                    $REQ,PENDING         request oldest durable unsent row
+  *   ESP32 -> STM32:  $STAT,ESP,<up>,<reset>,<wifi>,<rssi>,<mqtt>,<ap>,<ota>,<heap>,
+  *                             <pubage>,<interval>,<fw>      heartbeat, every 10 s
   *                    $CMD,RELAY,<ch>,<s>  set relay ch(1..4) to s(0/1)
   *                    $CMD,GOODWE,<s>      enable/disable GoodWe acquisition
   *                    $CMD,INV,<a>         inverter power: 0=off 1=on 2=restart
   *                    $ACK,TELE,<seq>,SUCCESS  MQTT PUBACK received
   *   STM32 -> ESP32:  $DATA,BEGIN|GWID|GWSTATUS|GWDC|GWAC1|GWAC2|GWENERGY|GWHEALTH|RELAY|END,...
-  *                    $ACK,PENDING,NONE
+  *                    $ACK,STAT,<config revision>,<data waiting>,<resets>
   *                    $ACK,RELAY,<ch>,<s>
   *                    $ACK,INV,<a>,<mode>             mode=standby|on_grid|fault|unknown
   *                    $ERR,INV,<a>,<reason>,<detail>  reason=INVALID|OFFLINE|EXC|TIMEOUT|VERIFY
   *                    $ERR,<what>,<reason>
+  *
+  *   The STM32 decides when to record and pushes each queued record as a DATA
+  *   block, one at a time, waiting for $ACK,TELE.
   *
   *   RX is interrupt driven (1 byte at a time into a ring buffer), TX is a
   *   short blocking transmit (a frame is ~10 ms at 115200).
@@ -27,6 +30,7 @@
 #include "main.h"
 #include "ress_snapshot.h"
 #include "configurable_modbus.h"
+#include "esp_watch.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -36,11 +40,10 @@ extern "C" {
 
 typedef struct
 {
-    /** Request one snapshot for the scheduled UTC epoch.  A value of zero is
-     *  accepted for compatibility with older ESP32 firmware. */
-    void (*on_req_tele)(uint32_t scheduled_epoch, int16_t rssi,
-                        uint32_t uptime, const char *fw_version);
-    void (*on_req_pending)(void);
+    /** ESP32 heartbeat. */
+    void (*on_stat)(const EspStatus_t *status);
+    /** A new Modbus setup was accepted. */
+    void (*on_config_applied)(void);
     /** Apply a relay command; return the resulting state, or -1 if invalid. */
     int  (*on_cmd_relay)(uint8_t channel, uint8_t state);
     void (*on_cmd_goodwe)(bool enabled);
@@ -63,8 +66,8 @@ bool ESP_Bridge_SendReqTime(void);
 /** Send one complete GoodWe batch. Invalid values are transmitted as NA. */
 bool ESP_Bridge_SendSnapshot(const RessSnapshot_t *snap);
 
-/** Tell ESP32 that the persistent replay queue is empty. */
-bool ESP_Bridge_SendPendingNone(void);
+/** Answer to a heartbeat. */
+bool ESP_Bridge_SendStatAck(uint32_t revision, bool data_waiting, uint32_t resets);
 
 #ifdef __cplusplus
 }

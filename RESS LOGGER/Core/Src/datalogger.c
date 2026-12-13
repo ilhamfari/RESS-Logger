@@ -14,15 +14,6 @@
 #define DL_COLUMN_COUNT 45U
 #define DL_GENERIC_MAGIC 0x434D5131UL /* "CMQ1" */
 
-#define CSV_HEADER \
- "timestamp,epoch,seq,device_serial,device_type,error_code,operating_hours_total,working_status," \
- "grid_connection_status,inverter_temperature,mppt1_voltage,mppt1_current,mppt1_power," \
- "mppt2_voltage,mppt2_current,mppt2_power,pv_power_total,insulation_resistance,leakage_current," \
- "active_power,reactive_power,power_factor,phase_a_voltage,phase_b_voltage,phase_c_voltage," \
- "phase_a_current,phase_b_current,phase_c_current,phase_a_frequency,phase_b_frequency," \
- "phase_c_frequency,grid_frequency,line_ab_voltage,line_bc_voltage,line_ca_voltage," \
- "energy_total,energy_today,gateway_rssi,gateway_uptime,gateway_fw_version,r1,r2,r3,r4,sent\r\n"
-
 static bool s_mounted, s_mount_tried;
 static uint32_t s_last_mount_try, s_fattime, s_rows_written, s_rows_sent;
 static char s_row[DL_ROW_SIZE];
@@ -49,8 +40,7 @@ void DataLogger_Init(void)
 {
     s_mounted = s_mount_tried = false;
     s_rows_written = s_rows_sent = 0U;
-    RESS_LOG("LOGGER", "full GoodWe CSV=%s%s, durable queue=%s%s", USERPath, DL_LOG_DIR,
-             USERPath, DL_QUEUE_DIR);
+    RESS_LOG("LOGGER", "CSV files in %s%s", USERPath, DL_LOG_DIR);
 }
 
 void DataLogger_UpdateFatTime(const DS3231_Time_t *t)
@@ -122,177 +112,186 @@ static bool EnsureDirectories(void)
     return fr == FR_OK || fr == FR_EXIST;
 }
 
-static int BuildRow(char *row, size_t cap, const RessSnapshot_t *s, size_t *sent_index)
+/* Generic CSV: one file per device per day, one row per snapshot, one column per
+ * published point. Names are 8.3 because long file names are off (_USE_LFN 0). */
+static bool Append(size_t *len, const char *text)
 {
-    char fields[GOODWE_FIELD_COUNT * 25U];
-    char rssi[16] = "NA", uptime[16] = "NA";
-    const char *fw = "NA";
-    if (GoodWe_FormatFields(fields, sizeof(fields), &s->goodwe) < 0) return -1;
-    if (s->gateway_health_valid)
+    size_t n = strlen(text);
+    if (*len + n >= sizeof(s_row)) return false;
+    memcpy(&s_row[*len], text, n + 1U);
+    *len += n;
+    return true;
+}
+
+static bool BuildDeviceHeader(const CM_DeviceSnapshot_t *d, size_t *len)
+{
+    *len = 0U;
+    bool ok = Append(len, "timestamp_utc,epoch,seq,device,online");
+    for (uint8_t i = 0U; ok && i < d->point_count; i++)
     {
-        snprintf(rssi, sizeof(rssi), "%d", (int)s->gateway_rssi);
-        snprintf(uptime, sizeof(uptime), "%lu", (unsigned long)s->gateway_uptime);
-        if (s->gateway_fw_version[0] != '\0') fw = s->gateway_fw_version;
+        const CM_PointConfig_t *cfg = &d->points[i];
+        if (!cfg->enabled || !cfg->publish) continue;
+        ok = Append(len, ",") && Append(len, cfg->key);
     }
-    const DS3231_Time_t *t = &s->time;
-    int n = snprintf(row, cap,
-        "%04u-%02u-%02u %02u:%02u:%02u,%lu,%lu,%s,%s,%s,%s,%u,%u,%u,%u,",
-        (unsigned)t->year, (unsigned)t->month, (unsigned)t->date, (unsigned)t->hour,
-        (unsigned)t->minute, (unsigned)t->second, (unsigned long)s->epoch,
-        (unsigned long)s->seq, fields, rssi, uptime, fw,
-        (unsigned)(s->relays & 1U), (unsigned)((s->relays >> 1) & 1U),
-        (unsigned)((s->relays >> 2) & 1U), (unsigned)((s->relays >> 3) & 1U));
-    if (n <= 0 || (size_t)n + 4U >= cap) return -1;
-    *sent_index = (size_t)n;
-    row[n++] = '0'; row[n++] = '\r'; row[n++] = '\n'; row[n] = '\0';
-    return n;
+    return ok && Append(len, "\r\n");
 }
 
-static bool WriteQueue(uint32_t seq, const char *csv_path, uint32_t offset,
-                       const char *row, size_t row_len)
+/* A value that is missing (offline device, failed read) leaves its cell empty,
+ * so the columns always line up with the header. */
+static bool BuildDeviceRow(const RessSnapshot_t *s, const CM_DeviceSnapshot_t *d, size_t *len)
 {
-    char path[32], header[64];
-    snprintf(path, sizeof(path), "%s%s/%08lX.BUF", USERPath, DL_QUEUE_DIR,
-             (unsigned long)seq);
-    int hn = snprintf(header, sizeof(header), "%s|%lu\n", csv_path, (unsigned long)offset);
-    if (hn <= 0 || (size_t)hn >= sizeof(header)) return false;
-    FIL f; UINT bw = 0U;
-    FRESULT fr = f_open(&f, path, FA_CREATE_ALWAYS | FA_WRITE);
-    bool opened = fr == FR_OK;
-    if (fr == FR_OK) { fr = f_write(&f, header, (UINT)hn, &bw); if (bw != (UINT)hn) fr = FR_DISK_ERR; }
-    if (fr == FR_OK) { fr = f_write(&f, row, (UINT)row_len, &bw); if (bw != (UINT)row_len) fr = FR_DISK_ERR; }
-    if (fr == FR_OK) fr = f_sync(&f);
-    FRESULT fc = opened ? f_close(&f) : fr;
-    return fr == FR_OK && fc == FR_OK;
+    int n = snprintf(s_row, sizeof(s_row), "%04u-%02u-%02u %02u:%02u:%02u,%lu,%lu,%s,%u",
+                     (unsigned)s->time.year, (unsigned)s->time.month, (unsigned)s->time.date,
+                     (unsigned)s->time.hour, (unsigned)s->time.minute, (unsigned)s->time.second,
+                     (unsigned long)s->epoch, (unsigned long)s->seq, d->device_key,
+                     d->online ? 1U : 0U);
+    if (n <= 0 || (size_t)n >= sizeof(s_row)) return false;
+    *len = (size_t)n;
+
+    bool ok = true;
+    for (uint8_t i = 0U; ok && i < d->point_count; i++)
+    {
+        const CM_PointConfig_t *cfg = &d->points[i];
+        const CM_PointValue_t *v = &d->values[i];
+        if (!cfg->enabled || !cfg->publish) continue;
+        char value[72] = "";
+        if (d->online && v->valid)
+        {
+            switch (v->type)
+            {
+            case CM_VALUE_U32: snprintf(value, sizeof(value), "%lu", (unsigned long)v->value.u32); break;
+            case CM_VALUE_I32: snprintf(value, sizeof(value), "%ld", (long)v->value.i32); break;
+            case CM_VALUE_FLOAT: RESS_FmtFixed(value, sizeof(value), v->value.real, v->decimals); break;
+            case CM_VALUE_TEXT:
+                snprintf(value, sizeof(value), "%s", v->value.text);
+                for (char *c = value; *c != '\0'; c++)
+                {
+                    if (*c == ',' || *c == '\r' || *c == '\n' || *c == '"') *c = ' ';
+                }
+                break;
+            default: break;
+            }
+        }
+        ok = Append(len, ",") && Append(len, value);
+    }
+    return ok && Append(len, "\r\n");
 }
 
-static bool WriteGenericQueue(const RessSnapshot_t *s)
+/* Does the file start with the header now held in s_row? */
+static FRESULT HeaderMatches(FIL *f, size_t len, bool *match)
 {
-    char path[32];
-    snprintf(path, sizeof(path), "%s%s/%08lX.BUF", USERPath, DL_QUEUE_DIR,
-             (unsigned long)s->seq);
-    memset(&s_generic_record, 0, sizeof(s_generic_record));
-    s_generic_record.magic = DL_GENERIC_MAGIC;
-    s_generic_record.version = 1U;
-    s_generic_record.size = (uint16_t)sizeof(s_generic_record);
-    s_generic_record.seq = s->seq;
-    s_generic_record.epoch = s->epoch;
-    s_generic_record.time = s->time;
-    s_generic_record.modbus = s->modbus;
-    s_generic_record.gateway_health_valid = s->gateway_health_valid;
-    s_generic_record.gateway_rssi = s->gateway_rssi;
-    s_generic_record.gateway_uptime = s->gateway_uptime;
-    snprintf(s_generic_record.gateway_fw_version, sizeof(s_generic_record.gateway_fw_version),
-             "%s", s->gateway_fw_version);
-    s_generic_record.relays = s->relays;
+    char part[64];
+    size_t done = 0U;
+    FRESULT fr = f_lseek(f, 0U);
+    *match = f_size(f) >= len;
+    while (fr == FR_OK && *match && done < len)
+    {
+        UINT want = (UINT)((len - done) < sizeof(part) ? (len - done) : sizeof(part)), br = 0U;
+        fr = f_read(f, part, want, &br);
+        *match = fr == FR_OK && br == want && memcmp(part, &s_row[done], want) == 0;
+        done += want;
+    }
+    return fr;
+}
 
-    FIL f; UINT bw = 0U;
-    FRESULT fr = f_open(&f, path, FA_CREATE_ALWAYS | FA_WRITE);
-    bool opened = fr == FR_OK;
-    static const char marker[] = "GENERIC\n";
-    if (fr == FR_OK) { fr = f_write(&f, marker, sizeof(marker) - 1U, &bw); if (bw != sizeof(marker) - 1U) fr = FR_DISK_ERR; }
-    if (fr == FR_OK) { fr = f_write(&f, &s_generic_record, sizeof(s_generic_record), &bw); if (bw != sizeof(s_generic_record)) fr = FR_DISK_ERR; }
-    if (fr == FR_OK) fr = f_sync(&f);
-    FRESULT fc = opened ? f_close(&f) : fr;
-    return fr == FR_OK && fc == FR_OK;
+static bool WriteDeviceCsv(const RessSnapshot_t *s, uint8_t slot)
+{
+    const CM_DeviceSnapshot_t *d = &s->modbus.devices[slot];
+    /* YYMMDD_N.CSV (N = device number). If the device's points change during the
+     * day the old columns no longer fit, so YYMMDDNB.CSV, ...NC.CSV follow. The
+     * last name is reused rather than ever blocking telemetry. */
+    static const char suffix[] = "_BCDEFGHIJKLMNOPQRSTUVWXYZ";
+    char path[40] = "";
+    FRESULT fr = FR_OK;
+
+    for (uint8_t k = 0U; suffix[k] != '\0'; k++)
+    {
+        unsigned yy = s->time.year % 100U, mm = s->time.month, dd = s->time.date;
+        if (k == 0U)
+        {
+            snprintf(path, sizeof(path), "%s%s/%02u%02u%02u_%u.CSV", USERPath, DL_LOG_DIR,
+                     yy, mm, dd, (unsigned)(slot + 1U));
+        }
+        else
+        {
+            snprintf(path, sizeof(path), "%s%s/%02u%02u%02u%u%c.CSV", USERPath, DL_LOG_DIR,
+                     yy, mm, dd, (unsigned)(slot + 1U), suffix[k]);
+        }
+
+        size_t len = 0U;
+        if (!BuildDeviceHeader(d, &len)) { fr = FR_INVALID_PARAMETER; break; }
+        FIL f; UINT bw = 0U;
+        fr = f_open(&f, path, FA_OPEN_ALWAYS | FA_READ | FA_WRITE);
+        if (fr != FR_OK) break;
+
+        bool empty = f_size(&f) == 0U, match = true;
+        if (!empty) fr = HeaderMatches(&f, len, &match);
+        if (fr == FR_OK && !match && suffix[k + 1U] != '\0')
+        {
+            (void)f_close(&f);
+            continue;
+        }
+        if (fr == FR_OK && empty)
+        {
+            fr = f_write(&f, s_row, (UINT)len, &bw);
+            if (bw != (UINT)len) fr = FR_DISK_ERR;
+        }
+        if (fr == FR_OK) fr = f_lseek(&f, f_size(&f));
+        if (fr == FR_OK && !BuildDeviceRow(s, d, &len)) fr = FR_INVALID_PARAMETER;
+        if (fr == FR_OK)
+        {
+            fr = f_write(&f, s_row, (UINT)len, &bw);
+            if (bw != (UINT)len) fr = FR_DISK_ERR;
+        }
+        if (fr == FR_OK) fr = f_sync(&f);
+        FRESULT fc = f_close(&f);
+        if (fr == FR_OK) fr = fc;
+        break;
+    }
+
+    if (fr != FR_OK) RESS_LOG("LOGGER", "CSV %s: FatFs error %d", path, (int)fr);
+    return fr == FR_OK;
 }
 
 static bool WriteGenericCsv(const RessSnapshot_t *s)
 {
-    char path[40];
-    snprintf(path, sizeof(path), "%s%s/%04u%02u%02u_R%04lu.CSV", USERPath, DL_LOG_DIR,
-             (unsigned)s->time.year, (unsigned)s->time.month, (unsigned)s->time.date,
-             (unsigned long)s->modbus.revision);
-    FIL f; UINT bw = 0U;
-    FRESULT fr = f_open(&f, path, FA_OPEN_ALWAYS | FA_WRITE);
-    bool opened = fr == FR_OK;
-    if (fr == FR_OK) fr = f_lseek(&f, f_size(&f));
-    static const char header[] = "timestamp,epoch,seq,config_revision,slot,device,key,type,value\r\n";
-    if (fr == FR_OK && f_size(&f) == 0U)
+    for (uint8_t slot = 0U; slot < CM_MAX_DEVICES; slot++)
     {
-        fr = f_write(&f, header, sizeof(header) - 1U, &bw);
-        if (bw != sizeof(header) - 1U) fr = FR_DISK_ERR;
+        if (!s->modbus.devices[slot].enabled) continue;
+        HAL_IWDG_Refresh(&hiwdg);
+        if (!WriteDeviceCsv(s, slot)) return false;
     }
+    HAL_IWDG_Refresh(&hiwdg);
+    return true;
+}
 
-    for (uint8_t slot = 0U; fr == FR_OK && slot < CM_MAX_DEVICES; slot++)
-    {
-        const CM_DeviceSnapshot_t *d = &s->modbus.devices[slot];
-        if (!d->enabled) continue;
-        for (uint8_t i = 0U; fr == FR_OK && i < d->point_count; i++)
-        {
-            const CM_PointConfig_t *cfg = &d->points[i];
-            const CM_PointValue_t *v = &d->values[i];
-            if (!cfg->enabled || !cfg->publish || !v->valid) continue;
-            char value[72], type = '?';
-            switch (v->type)
-            {
-            case CM_VALUE_U32: type = 'U'; snprintf(value, sizeof(value), "%lu", (unsigned long)v->value.u32); break;
-            case CM_VALUE_I32: type = 'I'; snprintf(value, sizeof(value), "%ld", (long)v->value.i32); break;
-            case CM_VALUE_FLOAT: type = 'F'; RESS_FmtFixed(value, sizeof(value), v->value.real, v->decimals); break;
-            case CM_VALUE_TEXT: type = 'S'; snprintf(value, sizeof(value), "%s", v->value.text); break;
-            default: continue;
-            }
-            int n = snprintf(s_row, sizeof(s_row),
-                "%04u-%02u-%02u %02u:%02u:%02u,%lu,%lu,%lu,%u,%s,%s,%c,%s\r\n",
-                (unsigned)s->time.year, (unsigned)s->time.month, (unsigned)s->time.date,
-                (unsigned)s->time.hour, (unsigned)s->time.minute, (unsigned)s->time.second,
-                (unsigned long)s->epoch, (unsigned long)s->seq,
-                (unsigned long)s->modbus.revision, (unsigned)(slot + 1U), d->device_key,
-                cfg->key, type, value);
-            if (n <= 0 || (size_t)n >= sizeof(s_row)) { fr = FR_INVALID_PARAMETER; break; }
-            fr = f_write(&f, s_row, (UINT)n, &bw);
-            if (bw != (UINT)n) fr = FR_DISK_ERR;
-        }
-    }
-    if (fr == FR_OK) fr = f_sync(&f);
-    FRESULT fc = opened ? f_close(&f) : fr;
+bool DataLogger_AppendLine(const char *name, const char *header, const char *line)
+{
+    if (!EnsureMounted() || !EnsureDirectories()) return false;
+    char path[40];
+    snprintf(path, sizeof(path), "%s%s/%s", USERPath, DL_LOG_DIR, name);
+    FIL f; UINT bw = 0U;
+    HAL_IWDG_Refresh(&hiwdg);
+    FRESULT fr = f_open(&f, path, FA_OPEN_ALWAYS | FA_WRITE);
+    if (fr != FR_OK) return false;
+    if (f_size(&f) == 0U) fr = f_write(&f, header, (UINT)strlen(header), &bw);
+    else fr = f_lseek(&f, f_size(&f));
+    if (fr == FR_OK) fr = f_write(&f, line, (UINT)strlen(line), &bw);
+    FRESULT fc = f_close(&f);
+    HAL_IWDG_Refresh(&hiwdg);
     return fr == FR_OK && fc == FR_OK;
 }
 
-bool DataLogger_WriteSnapshot(const RessSnapshot_t *s)
+bool DataLogger_WriteCsv(const RessSnapshot_t *s)
 {
     if (s == NULL || !s->time_valid || !EnsureMounted() || !EnsureDirectories()) return false;
-    if (s->modbus.revision != 0U || s->modbus.device_count != 0U)
+    if (!WriteGenericCsv(s))
     {
-        if (!WriteGenericCsv(s) || !WriteGenericQueue(s))
-        {
-            RESS_LOG("LOGGER", "generic write/queue failed seq=%lu", (unsigned long)s->seq);
-            InvalidateMount();
-            return false;
-        }
-        s_rows_written++;
-        RESS_LOG("LOGGER", "saved generic seq=%lu cfg=%lu", (unsigned long)s->seq,
-                 (unsigned long)s->modbus.revision);
-        return true;
-    }
-    size_t sent_index;
-    int row_len = BuildRow(s_row, sizeof(s_row), s, &sent_index);
-    if (row_len <= 0) { RESS_LOG("LOGGER", "CSV row overflow"); return false; }
-    char path[32];
-    snprintf(path, sizeof(path), "%s%s/%04u%02u%02u.CSV", USERPath, DL_LOG_DIR,
-             (unsigned)s->time.year, (unsigned)s->time.month, (unsigned)s->time.date);
-    FIL f; UINT bw = 0U;
-    FRESULT fr = f_open(&f, path, FA_OPEN_ALWAYS | FA_WRITE);
-    bool opened = fr == FR_OK;
-    if (fr == FR_OK) fr = f_lseek(&f, f_size(&f));
-    if (fr == FR_OK && f_size(&f) == 0U)
-    {
-        fr = f_write(&f, CSV_HEADER, (UINT)strlen(CSV_HEADER), &bw);
-        if (bw != (UINT)strlen(CSV_HEADER)) fr = FR_DISK_ERR;
-    }
-    uint32_t row_offset = (fr == FR_OK) ? (uint32_t)f_tell(&f) : 0U;
-    if (fr == FR_OK) { fr = f_write(&f, s_row, (UINT)row_len, &bw); if (bw != (UINT)row_len) fr = FR_DISK_ERR; }
-    if (fr == FR_OK) fr = f_sync(&f);
-    FRESULT fc = opened ? f_close(&f) : fr;
-    if (fr != FR_OK || fc != FR_OK ||
-        !WriteQueue(s->seq, path, row_offset + (uint32_t)sent_index, s_row, (size_t)row_len))
-    {
-        RESS_LOG("LOGGER", "write/queue failed seq=%lu", (unsigned long)s->seq);
         InvalidateMount();
         return false;
     }
     s_rows_written++;
-    RESS_LOG("LOGGER", "saved seq=%lu", (unsigned long)s->seq);
+    RESS_LOG("LOGGER", "saved to SD seq=%lu", (unsigned long)s->seq);
     return true;
 }
 
@@ -395,9 +394,13 @@ bool DataLogger_LoadOldestPending(RessSnapshot_t *out)
 {
     if (out == NULL || !EnsureMounted() || !EnsureDirectories()) return false;
     char dp[20], oldest[20] = ""; snprintf(dp, sizeof(dp), "%s%s", USERPath, DL_QUEUE_DIR);
+    HAL_IWDG_Refresh(&hiwdg);
     DIR d; FILINFO info; FRESULT fr = f_opendir(&d, dp); if (fr != FR_OK) return false;
+    /* A long outage can leave thousands of records: keep the watchdog fed. */
+    uint16_t scanned = 0U;
     while (f_readdir(&d, &info) == FR_OK && info.fname[0] != '\0')
     {
+        if ((++scanned & 0x3FU) == 0U) HAL_IWDG_Refresh(&hiwdg);
         size_t n = strlen(info.fname);
         if (n == 12U && strcmp(&info.fname[8], ".BUF") == 0 &&
             (oldest[0] == '\0' || strcmp(info.fname, oldest) < 0)) snprintf(oldest,sizeof(oldest),"%s",info.fname);
@@ -433,7 +436,16 @@ bool DataLogger_LoadOldestPending(RessSnapshot_t *out)
         (void)f_lseek(&f, 0U);
         ok = ReadQueueHeader(&f,NULL,0U,NULL) && f_gets(s_row,(int)sizeof(s_row),&f)!=NULL && ParseRow(s_row,out);
     }
-    (void)f_close(&f); if (!ok) RESS_LOG("LOGGER", "invalid queue record %s", p); return ok;
+    (void)f_close(&f);
+    if (!ok)
+    {
+        char bad[40]; snprintf(bad, sizeof(bad), "%s", p);
+        memcpy(&bad[strlen(bad) - 3U], "BAD", 3U);
+        (void)f_unlink(bad);
+        (void)f_rename(p, bad);
+        RESS_LOG("LOGGER", "invalid queue record %s set aside", p);
+    }
+    return ok;
 }
 
 uint32_t DataLogger_GetRowsWritten(void) { return s_rows_written; }

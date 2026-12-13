@@ -1,9 +1,10 @@
 #include "modbus_config.h"
 #include <Preferences.h>
+#include <LittleFS.h>
 
 namespace {
 constexpr uint32_t STORAGE_MAGIC = 0x4D424332UL; // MBC2
-constexpr uint16_t STORAGE_VERSION = 2;   // 2: device channel + more data types
+constexpr uint16_t STORAGE_VERSION = 3;   // 2: device channel + more data types
 
 struct StoredConfig {
     uint32_t magic;
@@ -170,36 +171,62 @@ bool keyValid(const char *s) {
 }
 } // namespace
 
-bool ModbusConfigManager::load(ModbusSystemConfig &cfg) {
+/* The table is about 11 KB, too large to rewrite inside the 20 KB NVS
+ * partition, so it lives in a file on the LittleFS partition (3.4 MB). */
+static const char *const CONFIG_FILE = "/modbus.bin";
+static const char *const TEMP_FILE = "/modbus.tmp";
+
+static bool mountStorage() {
+    static bool mounted = false;
+    if (!mounted) mounted = LittleFS.begin(true);   /* format on first use */
+    return mounted;
+}
+
+/* Frees the space the old NVS copy occupied; settings share that partition. */
+static void releaseOldNvsCopy() {
     Preferences prefs;
-    if (!prefs.begin("ress_modbus", true)) { resetDefaults(cfg); return false; }
+    if (prefs.begin("ress_modbus", false)) {
+        prefs.clear();
+        prefs.end();
+    }
+}
+
+static bool readStored() {
+    if (!mountStorage() || !LittleFS.exists(CONFIG_FILE)) return false;
+    File file = LittleFS.open(CONFIG_FILE, "r");
+    if (!file) return false;
     memset(&s_stored_scratch, 0, sizeof(s_stored_scratch));
-    size_t n = prefs.getBytes("config", &s_stored_scratch, sizeof(s_stored_scratch));
-    prefs.end();
-    uint32_t expected = checksumBytes(reinterpret_cast<const uint8_t *>(&s_stored_scratch.config),
-                                      sizeof(s_stored_scratch.config));
-    if (n != sizeof(s_stored_scratch) || s_stored_scratch.magic != STORAGE_MAGIC ||
-        s_stored_scratch.version != STORAGE_VERSION ||
-        s_stored_scratch.size != sizeof(s_stored_scratch) ||
-        s_stored_scratch.checksum != expected) {
-        resetDefaults(cfg);
-        save(cfg);
-        return true;
-    }
-    cfg = s_stored_scratch.config;
+    size_t n = file.read(reinterpret_cast<uint8_t *>(&s_stored_scratch), sizeof(s_stored_scratch));
+    file.close();
+    return n == sizeof(s_stored_scratch) && s_stored_scratch.magic == STORAGE_MAGIC &&
+           s_stored_scratch.version == STORAGE_VERSION &&
+           s_stored_scratch.size == sizeof(s_stored_scratch) &&
+           s_stored_scratch.checksum ==
+               checksumBytes(reinterpret_cast<const uint8_t *>(&s_stored_scratch.config),
+                             sizeof(s_stored_scratch.config));
+}
+
+bool ModbusConfigManager::load(ModbusSystemConfig &cfg) {
+    releaseOldNvsCopy();
     String reason;
-    if (!validate(cfg, reason)) {
-        Serial.printf("[MODBUS-CFG] Stored config rejected: %s; restoring defaults\r\n", reason.c_str());
-        resetDefaults(cfg);
-        save(cfg);
+    if (readStored()) {
+        cfg = s_stored_scratch.config;
+        if (validate(cfg, reason)) return true;
+        Serial.printf("[MODBUS-CFG] Stored config rejected: %s\r\n", reason.c_str());
     }
-    return true;
+    Serial.println("[MODBUS-CFG] Using default configuration");
+    resetDefaults(cfg);
+    return save(cfg);
 }
 
 bool ModbusConfigManager::save(ModbusSystemConfig &cfg) {
     String reason;
     if (!validate(cfg, reason)) {
         Serial.printf("[MODBUS-CFG] Save rejected: %s\r\n", reason.c_str());
+        return false;
+    }
+    if (!mountStorage()) {
+        Serial.println("[MODBUS-CFG] LittleFS is not available");
         return false;
     }
     if (++cfg.revision == 0) cfg.revision = 1;
@@ -211,12 +238,17 @@ bool ModbusConfigManager::save(ModbusSystemConfig &cfg) {
     s_stored_scratch.checksum = checksumBytes(
         reinterpret_cast<const uint8_t *>(&s_stored_scratch.config),
         sizeof(s_stored_scratch.config));
-    Preferences prefs;
-    if (!prefs.begin("ress_modbus", false)) return false;
-    bool ok = prefs.putBytes("config", &s_stored_scratch, sizeof(s_stored_scratch)) ==
-              sizeof(s_stored_scratch);
-    prefs.end();
-    return ok;
+
+    /* Write beside the old file, then swap: a power cut keeps the old one. */
+    File file = LittleFS.open(TEMP_FILE, "w");
+    if (!file) return false;
+    size_t n = file.write(reinterpret_cast<const uint8_t *>(&s_stored_scratch), sizeof(s_stored_scratch));
+    file.close();
+    if (n != sizeof(s_stored_scratch) || !LittleFS.rename(TEMP_FILE, CONFIG_FILE)) {
+        Serial.println("[MODBUS-CFG] Could not write configuration file");
+        return false;
+    }
+    return true;
 }
 
 void ModbusConfigManager::resetDefaults(ModbusSystemConfig &cfg) {
@@ -224,6 +256,12 @@ void ModbusConfigManager::resetDefaults(ModbusSystemConfig &cfg) {
     cfg.revision = 1;
     makeGoodWe(cfg.devices[0]);
     makeLarkin(cfg.devices[1]);
+    ModbusDeviceConfig &third = cfg.devices[2];
+    applyTemplate(third, "custom");
+    third.enabled = false;
+    third.channel = 2;                      /* RS485-3 */
+    strlcpy(third.display_name, "Device 3", sizeof(third.display_name));
+    strlcpy(third.device_key, "dev_3", sizeof(third.device_key));
 }
 
 bool ModbusConfigManager::applyTemplate(ModbusDeviceConfig &device, const String &name) {
@@ -292,8 +330,10 @@ bool ModbusConfigManager::validate(const ModbusSystemConfig &cfg, String &reason
         }
         if(enabledPoints==0){reason="enabled device has no enabled points";return false;}
     }
-    if(enabledDevices<1||enabledDevices>2){reason="enable one or two devices";return false;}
-    if(cfg.devices[0].enabled&&cfg.devices[1].enabled&&strcmp(cfg.devices[0].device_key,cfg.devices[1].device_key)==0){reason="device keys must be unique";return false;}
+    if(enabledDevices<1){reason="enable at least one device";return false;}
+    for(uint8_t x=0;x<MODBUS_DEVICE_SLOTS;x++) for(uint8_t y=x+1;y<MODBUS_DEVICE_SLOTS;y++) {
+        if(cfg.devices[x].enabled&&cfg.devices[y].enabled&&strcmp(cfg.devices[x].device_key,cfg.devices[y].device_key)==0){reason="device keys must be unique";return false;}
+    }
     reason="OK"; return true;
 }
 

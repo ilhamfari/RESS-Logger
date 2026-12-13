@@ -14,6 +14,8 @@
 #include "datalogger.h"
 #include "relay.h"
 #include "health.h"
+#include "esp_watch.h"
+#include "flash_queue.h"
 #include "modbus_master.h"
 #include "modbus_core.h"
 #include <string.h>
@@ -236,18 +238,20 @@ static void Report_SD(void)
         printf("  Total Capacity    : ~%lu MB\r\n", (unsigned long)mb);
     }
     printf("  Log Directory     : %sGWLOG2/\r\n", USERPath);
-    printf("  Pending Queue     : %sGWPEND/ (persistent)\r\n", USERPath);
+    printf("  Send Queue        : W25Q128 flash\r\n");
 }
 
 static void Report_SDStatus(void)
 {
     printf("\r\n[4] SD WRITE STATUS:\r\n");
     printf("  Total Rows Written: %lu rows\r\n", (unsigned long)DataLogger_GetRowsWritten());
-    printf("  Log Trigger       : every telemetry request ($REQ,TELE) from ESP32\r\n");
+    printf("  Log Trigger       : every record interval, from the STM32 clock\r\n");
 
     printf("\r\n[5] SD TRANSMISSION STATUS (MQTT Store-and-Forward):\r\n");
-    printf("  Rows Confirmed MQTT: %lu rows\r\n", (unsigned long)DataLogger_GetRowsSent());
-    printf("  Rows Pending Ack   : %u rows on SD\r\n", (unsigned)DataLogger_GetPendingCount());
+    printf("  Waiting for MQTT   : %lu record(s) in flash\r\n",
+           (unsigned long)FlashQueue_Waiting(FQ_MQTT));
+    printf("  Waiting for SD     : %lu record(s) in flash\r\n",
+           (unsigned long)FlashQueue_Waiting(FQ_SD));
 }
 
 static void Report_Relays(void)
@@ -260,26 +264,20 @@ static void Report_Relays(void)
 
     uint8_t mask = Relay_GetMask();
     uint8_t saved = 0;
-    int st = Relay_FlashStatus(&saved);
+    int st = Relay_SavedStatus(&saved);
 
     printf("  Bitmask           : 0x%X\r\n", (unsigned)mask);
-    if (st < 0)
+    if (st == 0)
     {
-        printf("  W25Q128 Persistent : ERROR (flash read failed)\r\n");
-    }
-    else if (st == 0)
-    {
-        printf("  W25Q128 Persistent : NO SAVED STATE (0x%06lX is blank/invalid)\r\n",
-               (unsigned long)RELAY_FLASH_ADDR);
+        printf("  EEPROM Persistent  : NO SAVED STATE\r\n");
     }
     else if (saved == mask)
     {
-        printf("  W25Q128 Persistent : SYNCED (0x%06lX)\r\n", (unsigned long)RELAY_FLASH_ADDR);
+        printf("  EEPROM Persistent  : SYNCED\r\n");
     }
     else
     {
-        printf("  W25Q128 Persistent : OUT OF SYNC (flash mask=0x%X, 0x%06lX)\r\n", (unsigned)saved,
-               (unsigned long)RELAY_FLASH_ADDR);
+        printf("  EEPROM Persistent  : OUT OF SYNC (stored mask=0x%X)\r\n", (unsigned)saved);
     }
 }
 
@@ -357,9 +355,13 @@ static void Cmd_Help(void)
     printf("Commands:\r\n");
     printf("  AT     -- toggle the 1Hz sensor heartbeat print ON/OFF\r\n");
     printf("  CHECK  -- full status report (I2C scan, devices, time, SD, relays)\r\n");
+    printf("  ERR    -- errors, recording state and ESP32 status\r\n");
+    printf("  ESPRESET -- reset the ESP32 now\r\n");
+    printf("  SDCOPY ALL -- copy all records held in flash to the SD card\r\n");
+    printf("  ESPAUTO 0|1 -- automatic ESP32 reset off/on\r\n");
     printf("  INV    -- latest GoodWe inverter values\r\n");
     printf("  RELAY n s -- set relay n (1..2) to s (0/1)\r\n");
-    printf("  LOG    -- write one SD row now\r\n");
+    printf("  LOG    -- record one row now\r\n");
     printf("  SETTIME YYYY-MM-DD HH:MM:SS -- set the clock manually (normally from ESP32 NTP)\r\n");
     printf("  MB n hex -- raw Modbus request on RS485 channel n (1..3), CRC added automatically\r\n");
     printf("  MBTEST -- run the built-in Modbus CRC/conversion self-test\r\n");
@@ -409,6 +411,29 @@ static void Dispatch(char *line)
     {
         (void)DataLogger_CheckCard(); /* so the SD line shows the card's state now */
         Health_Print();
+        RESS_App_PrintLink();
+        EspWatch_Print();
+    }
+    else if (strcmp(line, "ESPRESET") == 0)
+    {
+        EspWatch_Reset("console command");
+    }
+    else if (strcmp(line, "ESPAUTO 0") == 0 || strcmp(line, "ESPAUTO 1") == 0)
+    {
+        EspWatch_SetAuto(line[8] == '1');
+        printf("ESP32 auto reset %s\r\n", line[8] == '1' ? "ON" : "OFF");
+    }
+    else if (strcmp(line, "SDCOPY ALL") == 0)
+    {
+        if (FlashQueue_Ready())
+        {
+            FlashQueue_CopyAllToSd();
+            printf("Copying every record still in flash to the SD card. ERR shows \"copying everything\" until it is done.\r\n");
+        }
+        else
+        {
+            printf("ERROR: flash queue not available\r\n");
+        }
     }
     else if (strcmp(line, "ERR CLEAR") == 0)
     {

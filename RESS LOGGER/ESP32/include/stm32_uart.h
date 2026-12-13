@@ -124,21 +124,26 @@ struct TelemetrySnapshot {
 
 typedef void (*SnapshotCallback)(const TelemetrySnapshot &snapshot);
 typedef void (*RelayAckCallback)(uint8_t channel, uint8_t state);
-typedef void (*PendingEmptyCallback)();
 
 class STM32UARTBridge {
 public:
     static void init();
     static void process();
 
-    static bool requestTelemetry(uint32_t scheduled_epoch, int16_t rssi,
-                                 uint32_t uptime, const char *fw_version);
-    static bool requestPending();
+    // Heartbeat ($STAT,...), not echoed to the console.
+    static void sendStatus(const char *payload);
+    // Latest $ACK,STAT answer; false if none in the last 35 s.
+    static bool getStmStatus(uint32_t &revision, bool &waiting, uint32_t &resets);
     static bool sendAckTelemetry(uint32_t seq, bool success);
     static bool sendRelayCommand(uint8_t channel, uint8_t state);
     static bool sendGoodWeEnable(bool enabled);
     static bool sendInverterCommand(uint8_t action); // 0=off 1=on 2=restart
     static bool sendModbusConfig(const ModbusSystemConfig &config);
+    // One Modbus read on an RS485 port, for the web "Test a request" card. Waits
+    // for the STM32. Returns false if it did not answer; otherwise ok tells
+    // whether result holds the response bytes (hex) or an error name.
+    static bool rawRequest(uint8_t channel, uint32_t baud, uint8_t format,
+                           const char *hex, bool &ok, String &result);
     static bool sendTimeSync(uint16_t year, uint8_t month, uint8_t date,
                              uint8_t hour, uint8_t minute, uint8_t second, uint32_t epoch);
 
@@ -146,12 +151,18 @@ public:
 
     static void setOnSnapshotReceived(SnapshotCallback cb);
     static void setOnRelayAck(RelayAckCallback cb);
-    static void setOnPendingEmpty(PendingEmptyCallback cb);
 
     // True once the STM32 acknowledged our latest $CMD,TIME. Cleared when the
     // STM32 asks for the time again ($REQ,TIME), e.g. after it was reset.
     static bool isTimeAcked();
+    static int32_t secondsSinceLastFrame();   // -1: nothing received since boot
     static void setOnTimeRequest(void (*cb)());
+
+    // Current values for the open web page, separate from the logged snapshot
+    // (no SD, no MQTT). requestLive() is rate limited; getLiveDevices() returns
+    // MODBUS_DEVICE_SLOTS entries, or nullptr when nothing recent has arrived.
+    static void requestLive();
+    static const GenericDeviceTelemetry *getLiveDevices();
 
     static const TelemetrySnapshot& getLatestSnapshot();
     static const RelayState& getLatestRelay();

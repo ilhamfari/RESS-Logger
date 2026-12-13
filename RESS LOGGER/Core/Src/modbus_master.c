@@ -386,17 +386,24 @@ ModbusStatus_t Modbus_RawTransaction(uint8_t channel, const uint8_t *tx, uint16_
     }
 
     uint16_t n = 0U;
-    uint32_t wait = timeout_ms;
+    uint32_t waited = 0U;
     while (n < rx_cap)
     {
         uint8_t b;
+        /* The first byte is awaited in short slices: the watchdog expires after
+         * about 0.5 s, so one long wait for a silent slave would reset us. */
+        uint32_t slice = (n == 0U) ? 50U : gap_ms;
         HAL_IWDG_Refresh(&hiwdg);
-        if (HAL_UART_Receive(s_huart, &b, 1U, wait) != HAL_OK)
+        if (HAL_UART_Receive(s_huart, &b, 1U, slice) == HAL_OK)
+        {
+            rx[n++] = b;
+            continue;
+        }
+        waited += slice;
+        if (n > 0U || waited >= timeout_ms)
         {
             break;
         }
-        rx[n++] = b;
-        wait = gap_ms;
     }
     *rx_len = n;
     return (n > 0U) ? MB_OK : MB_ERR_TIMEOUT;

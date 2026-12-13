@@ -1,4 +1,5 @@
 #include "ota_manager.h"
+#include "gateway_status.h"
 
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
@@ -287,6 +288,8 @@ void executeRemoteUpdate() {
     bool stream_ok = true;
 
     while (s_progress < expected_size) {
+        feedLoopWDT();
+        GatewayStatus::tick();
         int available = stream->available();
         if (available > 0) {
             size_t remaining = expected_size - s_progress;
@@ -432,6 +435,8 @@ bool OTAManager::beginLocalUpload(const String &filename) {
 
 bool OTAManager::writeLocalUpload(uint8_t *data, size_t length) {
     if (s_state != OTAState::UPLOADING || !Update.isRunning()) return false;
+    feedLoopWDT();
+    GatewayStatus::tick();
     size_t written = Update.write(data, length);
     s_progress += written;
     s_total = s_progress;

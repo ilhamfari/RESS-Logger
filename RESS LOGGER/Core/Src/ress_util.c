@@ -17,25 +17,48 @@ int RESS_FmtFixed(char *buf, size_t size, float value, uint8_t decimals)
 
     bool neg = (value < 0.0f);
     double a = neg ? -(double)value : (double)value;
-    if (a > 4.0e9 / 10000.0)
+    if (a > 4.0e18)
     {
-        a = 4.0e9 / 10000.0; /* keep the scaled value inside uint32 */
+        a = 4.0e18; /* only infinity or absurd values get here */
     }
 
-    uint32_t scaled = (uint32_t)(a * (double)p10[decimals] + 0.5);
-    uint32_t ip = scaled / p10[decimals];
-    uint32_t fp = scaled % p10[decimals];
+    /* The whole part is split at 10^9 into two 32-bit halves, so large values
+     * such as energy totals stay intact and nano printf needs no %llu. */
+    uint32_t high = (uint32_t)(a / 1.0e9);
+    double rest = a - (double)high * 1.0e9;
+    uint32_t low = (uint32_t)rest;
+    uint32_t fp = (uint32_t)((rest - (double)low) * (double)p10[decimals] + 0.5);
 
-    if (scaled == 0U)
+    if (fp >= p10[decimals]) /* rounding carried into the whole part */
+    {
+        fp -= p10[decimals];
+        if (++low >= 1000000000U)
+        {
+            low = 0U;
+            high++;
+        }
+    }
+
+    if (high == 0U && low == 0U && fp == 0U)
     {
         neg = false; /* avoid "-0.0" */
     }
 
-    if (decimals == 0U)
+    char whole[24];
+    if (high != 0U)
     {
-        return snprintf(buf, size, "%s%lu", neg ? "-" : "", (unsigned long)ip);
+        snprintf(whole, sizeof(whole), "%lu%09lu", (unsigned long)high, (unsigned long)low);
+    }
+    else
+    {
+        snprintf(whole, sizeof(whole), "%lu", (unsigned long)low);
     }
 
-    return snprintf(buf, size, "%s%lu.%0*lu", neg ? "-" : "", (unsigned long)ip,
+    if (decimals == 0U)
+    {
+        return snprintf(buf, size, "%s%s", neg ? "-" : "", whole);
+    }
+
+    return snprintf(buf, size, "%s%s.%0*lu", neg ? "-" : "", whole,
                     (int)decimals, (unsigned long)fp);
 }

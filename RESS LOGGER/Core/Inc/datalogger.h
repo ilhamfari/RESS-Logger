@@ -19,14 +19,18 @@ extern "C" {
 #define DL_REMOUNT_RETRY_MS       10000U
 void DataLogger_Init(void);
 
-/** Append one row (SENT=0). Mounts the card if needed. */
-bool DataLogger_WriteSnapshot(const RessSnapshot_t *snap);
+/** Append one record to the CSV file of each device. Mounts the card if needed. */
+bool DataLogger_WriteCsv(const RessSnapshot_t *snap);
 
-/** Rewrite SENT to 1 for a previously written row. */
+/* The two functions below only drain the SD card queue (GWPEND) left by the
+ * previous firmware; new records are queued in the flash (flash_queue.h). */
 bool DataLogger_MarkSent(uint32_t seq);
 
 /** Load the oldest durable unsent snapshot. Returns false when the queue is empty. */
 bool DataLogger_LoadOldestPending(RessSnapshot_t *out);
+
+/** Append a line to GWLOG2/<name> (8.3 name), writing the header first if new. */
+bool DataLogger_AppendLine(const char *name, const char *header, const char *line);
 
 uint32_t DataLogger_GetRowsWritten(void);
 uint32_t DataLogger_GetRowsSent(void);

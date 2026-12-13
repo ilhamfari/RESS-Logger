@@ -20,6 +20,8 @@ void RESS_App_Init(void);
 
 /** Call every main-loop iteration. */
 void RESS_App_Process(void);
+/** Recording and send-queue state, for the ERR console command. */
+void RESS_App_PrintLink(void);
 
 /* Console helpers (used by at_console.c) */
 void RESS_App_PrintMeter(void);

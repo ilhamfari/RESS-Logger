@@ -1,5 +1,6 @@
 #include "w25q16.h"
 #include "spi_bus.h"
+#include "iwdg.h"
 
 #define W25Q16_SPI_TIMEOUT_MS      100U
 #define W25Q16_WRITE_CYCLE_MS      5U    /* page program, datasheet tPP max ~3ms */
@@ -56,6 +57,7 @@ static HAL_StatusTypeDef W25Q16_WaitReady(W25Q16_Handle_t *dev, uint32_t timeout
 
     do
     {
+        HAL_IWDG_Refresh(&hiwdg); /* an erase can take most of the watchdog period */
         HAL_StatusTypeDef status = W25Q16_ReadStatus1(dev, &sr1);
         if (status != HAL_OK)
         {
@@ -90,6 +92,9 @@ void W25Q16_Init(W25Q16_Handle_t *dev, SPI_HandleTypeDef *hspi, GPIO_TypeDef *cs
 HAL_StatusTypeDef W25Q16_ReadJedecId(W25Q16_Handle_t *dev, uint8_t id[3])
 {
     uint8_t cmd = W25Q16_CMD_JEDEC_ID;
+
+    /* The chip ignores this command while it erases. */
+    (void)W25Q16_WaitReady(dev, W25Q16_ERASE_TIMEOUT_MS);
 
     W25Q16_CS_Low(dev);
     HAL_StatusTypeDef status = HAL_SPI_Transmit(dev->hspi, &cmd, 1, W25Q16_SPI_TIMEOUT_MS);
@@ -163,6 +168,18 @@ HAL_StatusTypeDef W25Q16_Write(W25Q16_Handle_t *dev, uint32_t addr, const uint8_
 
 HAL_StatusTypeDef W25Q16_EraseSector(W25Q16_Handle_t *dev, uint32_t addr)
 {
+    HAL_StatusTypeDef status = W25Q16_StartEraseSector(dev, addr);
+    return status == HAL_OK ? W25Q16_WaitReady(dev, W25Q16_ERASE_TIMEOUT_MS) : status;
+}
+
+bool W25Q16_IsBusy(W25Q16_Handle_t *dev)
+{
+    uint8_t sr1 = 0U;
+    return W25Q16_ReadStatus1(dev, &sr1) == HAL_OK && (sr1 & W25Q16_STATUS1_BUSY) != 0U;
+}
+
+HAL_StatusTypeDef W25Q16_StartEraseSector(W25Q16_Handle_t *dev, uint32_t addr)
+{
     uint32_t sector_addr = addr - (addr % W25Q16_SECTOR_SIZE);
 
     HAL_StatusTypeDef status = W25Q16_WriteEnable(dev);
@@ -178,10 +195,5 @@ HAL_StatusTypeDef W25Q16_EraseSector(W25Q16_Handle_t *dev, uint32_t addr)
     W25Q16_CS_Low(dev);
     status = HAL_SPI_Transmit(dev->hspi, header, sizeof(header), W25Q16_SPI_TIMEOUT_MS);
     W25Q16_CS_High(dev);
-    if (status != HAL_OK)
-    {
-        return status;
-    }
-
-    return W25Q16_WaitReady(dev, W25Q16_ERASE_TIMEOUT_MS);
+    return status;
 }
