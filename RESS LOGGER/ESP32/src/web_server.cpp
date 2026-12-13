@@ -6,6 +6,7 @@
 #include "gateway_wifi.h"
 #include "ota_manager.h"
 #include "modbus_config.h"
+#include "template_store.h"
 #include "web_ui.h"   /* generated from web/index.html by tools/embed_web.py */
 #include <WebServer.h>
 #include <WiFi.h>
@@ -60,6 +61,10 @@ void WebServerManager::init(SystemConfig &cfg, ModbusSystemConfig &modbusCfg) {
     s_server.on("/api/status", HTTP_GET, handleApiStatus);
     s_server.on("/api/modbus", HTTP_GET, handleApiModbus);
     s_server.on("/api/modbus/template", HTTP_GET, handleApiTemplate);
+    s_server.on("/api/templates", HTTP_GET, handleApiTemplates);
+    s_server.on("/api/templates", HTTP_POST, handleSaveTemplate);
+    s_server.on("/api/templates/file", HTTP_GET, handleApiTemplateFile);
+    s_server.on("/api/templates/delete", HTTP_POST, handleDeleteTemplate);
     s_server.on("/api/modbus/test", HTTP_POST, handleModbusTest);
     s_server.on("/api/wifi-scan", HTTP_GET, handleWifiScan);
     s_server.on("/api/ntp-sync", HTTP_POST, handleNtpSync);
@@ -424,6 +429,40 @@ void WebServerManager::handleApiTemplate() {
     streamDevice(buffer, s_draft.device, s_draft.points);
     chunk(buffer, "", true);
     s_server.sendContent("");
+}
+
+/* ---------- uploaded templates ---------- */
+
+void WebServerManager::handleApiTemplates() {
+    s_server.send(200, "application/json", TemplateStore::list());
+}
+
+void WebServerManager::handleApiTemplateFile() {
+    File file = TemplateStore::open(s_server.hasArg("id") ? s_server.arg("id").toInt() : -1);
+    if (!file) {
+        s_server.send(404, "text/plain", "No such template");
+        return;
+    }
+    s_server.streamFile(file, "application/json");
+    file.close();
+}
+
+void WebServerManager::handleSaveTemplate() {
+    uint8_t id = 0;
+    const char *error = TemplateStore::save(s_server.arg("plain"), id);
+    if (error != nullptr) {
+        s_server.send(400, "text/plain", error);
+        return;
+    }
+    s_server.send(200, "application/json", "{\"id\":" + String(id) + "}");
+}
+
+void WebServerManager::handleDeleteTemplate() {
+    if (!TemplateStore::remove(s_server.hasArg("id") ? s_server.arg("id").toInt() : -1)) {
+        s_server.send(404, "text/plain", "No such template");
+        return;
+    }
+    s_server.send(200, "text/plain", "Deleted");
 }
 
 /* Reads an integer and refuses values that would wrap in the target type. */

@@ -190,8 +190,133 @@ function loadTemplate(n){
   if(M.devices.some(function(x,i){return i!==dev&&used(x)&&x.name===n.name;}))n.name=n.name.slice(0,21)+" "+(dev+1);
   M.devices[dev]=n;dirty=true;render();
 }
+/* ---------- templates ---------- */
+/* An uploaded template is a readable JSON file. The page converts it to and from
+ * the compact device form; the gateway only keeps the files. */
+var BUILTIN=[["goodwe","GoodWe GW10KT-DT"],["larkin","Larkin power meter"],["sungrow","Sungrow inverter"],["custom","Custom device"]];
+var SERIAL=["8N1","8N2","8E1"],BAUDS=[1200,2400,4800,9600,19200,38400,57600,115200];
+var TPL=null,tplSel=null,tplFor=-1,tplMsg="";   /* uploaded list, chosen entry, device it was chosen for, message */
+/* Stored with a device so its list entry is shown again (19 characters at most). */
+function tplTag(name){return "u:"+name.slice(0,17);}
+function tplChoice(d){
+  if(tplFor!==dev){tplSel=null;tplMsg="";tplFor=dev;}
+  if(tplSel!==null)return tplSel;
+  var t=(TPL||[]).find(function(x){return tplTag(x.name)===d.tpl;});
+  if(t)return "#"+t.id;
+  return BUILTIN.some(function(x){return x[0]===d.tpl;})?d.tpl:"custom";
+}
+function num(v){return Number(Number(v).toPrecision(7));}
+function toTemplate(d){
+  var keys=d.pts.map(function(p){return p[2];});
+  /* A source is named by its key, or by its position when the key is not unique. */
+  function ref(i){var k=keys[i];return k&&keys.indexOf(k)===keys.lastIndexOf(k)?k:i+1;}
+  return {type:"ress-modbus-template",version:1,name:d.name,key:d.key,slave_id:+d.slave,baud:+d.baud,serial:SERIAL[d.fmt],poll_ms:+d.poll,retry_ms:+d.retry,
+    points:d.pts.map(function(p){
+      var o={key:p[2],label:p[3],unit:p[4],function:+p[5],address:+p[6],registers:+p[7],type:M.types[p[8]],scale:num(p[9]),offset:num(p[10]),decimals:+p[11]};
+      if(+p[12])o.calc=M.calc[p[12]];
+      if(+p[13])o.aux_address=+p[13];
+      if(+p[14])o.param=+p[14];
+      var src=p.slice(15,18).map(Number);
+      while(src.length&&src[src.length-1]<0)src.pop();
+      if(src.length)o.sources=src.map(function(i){return i<0?null:ref(i);});
+      if(!+p[0])o.use=false;
+      if(!+p[1])o.publish=false;
+      return o;
+    })};
+}
+/* Checks a template and returns it as a device. Throws with the reason. */
+function fromTemplate(t){
+  function need(ok,what){if(!ok)throw new Error(what);}
+  function whole(v,lo,hi){return Number.isInteger(v)&&v>=lo&&v<=hi;}
+  function text(v,max){return typeof v==="string"&&v.length<=max;}
+  var KEY=/^[a-z][a-z0-9_]{0,11}$/;
+  need(t&&t.type==="ress-modbus-template","This is not a RESS template file.");
+  need(t.version===1,"This template was made by a newer version.");
+  need(text(t.name,24)&&t.name.trim(),'"name" must have 1 to 24 characters.');
+  need(KEY.test(t.key),'"key" must be 1 to 12 characters: a-z, 0-9 and _, starting with a letter.');
+  need(whole(t.slave_id,1,247),'"slave_id" must be 1 to 247.');
+  need(BAUDS.indexOf(t.baud)>=0,'"baud" must be one of '+BAUDS.join(", ")+".");
+  need(SERIAL.indexOf(t.serial)>=0,'"serial" must be 8N1, 8N2 or 8E1.');
+  need(whole(t.poll_ms,100,86400000)&&whole(t.retry_ms,100,86400000),'"poll_ms" and "retry_ms" must be at least 100.');
+  var list=t.points;
+  need(Array.isArray(list)&&list.length>0&&list.length<=M.max,"A template needs 1 to "+M.max+" points.");
+  var keys=list.map(function(p){return p&&p.key;});
+  var pts=list.map(function(p,n){
+    var at="Point "+(n+1)+": ";
+    need(p&&typeof p==="object",at+"not a point.");
+    var use=p.use!==false,publish=p.publish!==false,key=p.key||"",label=p.label||"",unit=p.unit||"";
+    var type=M.types.indexOf(p.type),calc=p.calc===undefined?0:M.calc.indexOf(p.calc);
+    var scale=p.scale===undefined?1:p.scale,offset=p.offset||0,decimals=p.decimals||0;
+    var aux=p.aux_address||0,param=p.param||0,src=p.sources||[];
+    need(text(key,12)&&(!publish||KEY.test(key)),at+'check "key".');
+    need(text(label,24)&&text(unit,8),at+'"label" (24) or "unit" (8) is too long.');
+    need([0,3,4].indexOf(p.function)>=0,at+'"function" must be 3, 4 or 0 (calculated).');
+    need(whole(p.address,0,65535)&&whole(p.registers,0,64),at+'check "address" and "registers".');
+    need(type>=0,at+'unknown "type". Use one of: '+M.types.join(", ")+".");
+    need(calc>=0,at+'unknown "calc". Use one of: '+M.calc.join(", ")+".");
+    need(Number.isFinite(scale)&&Number.isFinite(offset)&&whole(decimals,0,6),at+'check "scale", "offset" and "decimals".');
+    need(whole(aux,0,65535)&&whole(param,-1,15),at+'check "aux_address" and "param".');
+    need(Array.isArray(src)&&src.length<=3,at+'check "sources".');
+    var from=[0,1,2].map(function(k){
+      var v=src[k];
+      if(v===undefined||v===null)return -1;
+      var i=typeof v==="number"?v-1:keys.indexOf(v);
+      need(whole(i,0,list.length-1),at+'unknown source "'+v+'".');
+      return i;
+    });
+    return [use?1:0,publish?1:0,key,label,unit,p.function,p.address,p.registers,type,scale,offset,decimals,calc,aux,param].concat(from);
+  });
+  return {en:1,tpl:tplTag(t.name),name:t.name,key:t.key,slave:t.slave_id,ch:0,baud:t.baud,fmt:SERIAL.indexOf(t.serial),poll:t.poll_ms,retry:t.retry_ms,pts:pts};
+}
+/* One point per line, so the file is easy to read and edit. */
+function templateText(t){
+  var head=Object.assign({},t);delete head.points;
+  return JSON.stringify(head,null,2).slice(0,-2)+',\n  "points": [\n    '+t.points.map(function(p){return JSON.stringify(p);}).join(",\n    ")+"\n  ]\n}\n";
+}
+function downloadTemplate(){
+  var d=M.devices[dev],t=toTemplate(d);
+  try{fromTemplate(t);}catch(e){alert("Cannot download this device as a template.\n"+e.message);return;}
+  var a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([templateText(t)],{type:"application/json"}));
+  a.download=d.name.trim().replace(/[^A-Za-z0-9._-]+/g,"_")+".json";
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(function(){URL.revokeObjectURL(a.href);},1000);
+}
+function uploadTemplate(file){
+  file.text().then(function(s){
+    var data;
+    try{data=JSON.parse(s.replace(/^﻿/,""));}catch(e){throw new Error("The file is not valid JSON.\n"+e.message);}
+    var t=toTemplate(fromTemplate(data));   /* checked, and reduced to the known fields */
+    if(TPL.some(function(x){return x.name===t.name;})&&!confirm('Replace the uploaded template "'+t.name+'"?'))return;
+    return api("/api/templates",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(t)})
+    .then(function(r){return r.json();}).then(function(saved){
+      return json("/api/templates").then(function(l){
+        TPL=l.list;tplSel="#"+saved.id;tplFor=dev;tplMsg='"'+t.name+'" is in the list. Press Load template to use it.';render();
+      });
+    });
+  }).catch(fail);
+}
+function deleteTemplate(){
+  var id=$("tpl").value.slice(1),t=TPL.find(function(x){return String(x.id)===id;});
+  if(!t||!confirm('Delete the uploaded template "'+t.name+'"? Devices keep their points.'))return;
+  api("/api/templates/delete",form({id:id})).then(function(){
+    TPL=TPL.filter(function(x){return x!==t;});tplSel=null;tplMsg="Template deleted.";render();
+  }).catch(fail);
+}
+function templateRows(d){
+  var choice=tplChoice(d);
+  var list=BUILTIN.concat((TPL||[]).map(function(x){return ["#"+x.id,x.name+" (uploaded)"];}));
+  return '<div class="row" style="justify-content:flex-start;align-items:flex-end;margin-top:14px">'+select("Template (device model)",list,choice,'id="tpl"')+
+    '<button data-load="1">Load template</button><button class="danger" id="tpldel" data-tpldel="1"'+(choice.charAt(0)==="#"?"":" hidden")+">Delete template</button></div>"+
+    '<div class="row" style="justify-content:flex-start;margin-top:10px"><button data-tpldown="1">Download template</button><button data-tplup="1">Upload template</button><input type="file" id="tplfile" accept=".json" style="display:none"><span class="small" id="tplmsg">'+esc(tplMsg)+"</span></div>"+
+    '<div class="note">A <b>template</b> is a ready-made point list for one device model. <b>Load</b> replaces the points below; nothing changes on the logger until you save. <b>Download</b> saves this device\'s Modbus settings as a file. <b>Upload</b> adds such a file to the list.</div>';
+}
 function devicesPage(){
-  if(!M){json("/api/modbus").then(function(m){M=m;render();}).catch(fail);return "Loading...";}
+  if(!M){
+    Promise.all([json("/api/modbus"),json("/api/templates").catch(function(){return {list:[]};})])
+    .then(function(r){M=r[0];TPL=r[1].list;render();}).catch(fail);
+    return "Loading...";
+  }
   var list=M.devices.map(function(x,i){return i;}).filter(function(i){return used(M.devices[i]);});
   if(list.indexOf(dev)<0)dev=list.length?list[0]:0;
   var d=M.devices[dev],total=pointTotal(),full=total>=M.total;
@@ -204,8 +329,7 @@ function devicesPage(){
     select("RS485 port",[[0,"RS485-1"],[1,"RS485-2"],[2,"RS485-3"]],d.ch,'data-k="ch"')+field("Slave ID",d.slave,'type="number" min="1" max="247" data-k="slave"')+
     select("Baud",[1200,2400,4800,9600,19200,38400,57600,115200],d.baud,'data-k="baud"')+select("Serial format",[[0,"8N1"],[1,"8N2"],[2,"8E1"]],d.fmt,'data-k="fmt"')+
     field("Poll interval (ms)",d.poll,'type="number" min="100" data-k="poll"')+field("Offline retry (ms)",d.retry,'type="number" min="100" data-k="retry"')+"</div>"+
-    '<div class="row" style="justify-content:flex-start;align-items:flex-end;margin-top:14px">'+select("Template (device model)",[["goodwe","GoodWe GW10KT-DT"],["larkin","Larkin power meter"],["sungrow","Sungrow inverter"],["custom","Custom device"]],d.tpl,'id="tpl"')+'<button data-load="1">Load template</button></div>'+
-    '<div class="note">A <b>template</b> is a ready-made point list for one device model. Loading it <b>replaces</b> the points below; nothing changes on the logger until you save.</div></div>';
+    templateRows(d)+"</div>";
   h+='<div class="card"><div class="row"><h2>Points ('+d.pts.length+" of "+M.max+')</h2><button class="primary" data-add="1"'+(d.pts.length>=M.max||full?" disabled":"")+">+ Add point</button></div><table><thead><tr><th>Use</th><th>Name</th><th class=\"hide-s\">Register</th><th class=\"hide-s\">Type</th><th>Last value</th><th></th></tr></thead><tbody>"+
     d.pts.map(function(p,i){
       var calc=DERIVED.indexOf(+p[12])>=0;
@@ -411,8 +535,12 @@ document.addEventListener("click",function(e){
   else if(s.test)runTest(t);
   else if(s.load){
     if(!confirm("Replace all points of this device with the template?"))return;
-    json("/api/modbus/template?name="+$("tpl").value).then(loadTemplate).catch(fail);
+    var v=$("tpl").value;
+    (v.charAt(0)==="#"?json("/api/templates/file?id="+v.slice(1)).then(fromTemplate):json("/api/modbus/template?name="+v)).then(loadTemplate).catch(fail);
   }
+  else if(s.tpldown)downloadTemplate();
+  else if(s.tplup)$("tplfile").click();
+  else if(s.tpldel)deleteTemplate();
   else if(s.newdev)addDevice();
   else if(s.rmdev)removeDevice();
   else if(s.add){var pts=M.devices[dev].pts;pts.push(newPoint(pts.length+1));edit=pts.length-1;draft=pts[edit].slice();isNew=true;touched();render();}
@@ -442,6 +570,7 @@ function json2(url){return fetch(url,{method:"POST"}).then(function(r){return r.
 document.addEventListener("input",function(e){
   var el=e.target,v=el.type==="checkbox"?(el.checked?1:0):el.value;
   if(el.id==="hex")testHex=v;
+  else if(el.id==="tpl"){tplSel=v;tplMsg="";$("tplmsg").textContent="";$("tpldel").hidden=v.charAt(0)!=="#";}
   else if(el.dataset.p!==undefined){
     var i=+el.dataset.p;draft[i]=v;
     if(i===8)draft[7]=regsFor(v);
@@ -450,6 +579,10 @@ document.addEventListener("input",function(e){
   }
   else if(el.dataset.k){M.devices[dev][el.dataset.k]=el.dataset.k==="en"?v:el.value;touched();}
   else if(el.dataset.use!==undefined){M.devices[dev].pts[el.dataset.use][0]=v;touched();}
+});
+document.addEventListener("change",function(e){
+  var el=e.target;
+  if(el.id==="tplfile"&&el.files[0]){uploadTemplate(el.files[0]);el.value="";}
 });
 window.addEventListener("hashchange",function(){closeEditor(false);render();poll();});
 window.addEventListener("beforeunload",function(e){if(dirty){e.preventDefault();e.returnValue="";}});

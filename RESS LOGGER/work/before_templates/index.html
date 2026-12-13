@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RESS Logger</title>
+<style>
+:root{--bg:#f9fbfa;--side:#f2f6f3;--card:#fff;--line:#e2e7e3;--text:#121613;--muted:#646e68;--accent:#3f8751;--onaccent:#fff;--soft:#e8f2ea;--ok:#2f7a44;--oksoft:#e3f1e6;--warn:#8a5a00;--warnsoft:#fcf0d5;--bad:#b23a36;--badsoft:#fbe9e8;--off:#eef1ef;--mono:ui-monospace,Consolas,monospace}
+html[data-theme=dark]{--bg:#101412;--side:#141a16;--card:#181f1a;--line:#2a342d;--text:#e9efea;--muted:#98a59c;--accent:#63b476;--onaccent:#0b140d;--soft:#1f3125;--ok:#77cd8b;--oksoft:#1c3423;--warn:#eebc5c;--warnsoft:#3a2e16;--bad:#f58d88;--badsoft:#3f2221;--off:#232b25}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text)}
+svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+aside{position:fixed;top:0;bottom:0;left:0;width:96px;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;padding:12px 8px;gap:8px;z-index:3}
+.logo{width:44px;height:44px;border-radius:10px;background:var(--accent);color:var(--onaccent);display:grid;place-items:center;font-weight:800;margin-bottom:14px}
+aside a{width:74px;padding:9px 0;border-radius:10px;display:flex;flex-direction:column;align-items:center;gap:4px;text-decoration:none;color:var(--muted);font-size:12px}
+aside a.on{background:var(--accent);color:var(--onaccent)}
+aside .push{margin-top:auto}
+header{position:sticky;top:0;margin-left:96px;height:58px;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 26px;background:var(--bg);border-bottom:1px solid var(--line);z-index:2}
+header .right{display:flex;gap:10px;align-items:center}
+.chip{border:1px solid var(--line);background:var(--off);border-radius:99px;padding:4px 12px;font-size:13px;white-space:nowrap}
+main{margin-left:96px;padding:24px 26px 80px;max-width:1300px}
+h1{font-size:26px;margin:0}h2{font-size:15px;margin:0 0 10px}
+.sub{color:var(--muted);margin:2px 0 18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:14px;overflow-x:auto}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));margin-bottom:14px}.grid>.card{margin:0}
+.stats{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));margin-bottom:14px}.stats .card{margin:0}
+.stats span{color:var(--muted)}.stats b{display:block;font-size:22px;margin-top:6px;overflow-wrap:anywhere}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.muted{color:var(--muted)}.small{font-size:12px}.mono{font-family:var(--mono)}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:99px;font-size:12px;font-weight:600;white-space:nowrap}
+.pill:before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.ok{background:var(--oksoft);color:var(--ok)}.warn{background:var(--warnsoft);color:var(--warn)}.bad{background:var(--badsoft);color:var(--bad)}.off{background:var(--off);color:var(--muted)}
+button{font:inherit;font-weight:600;border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:9px;padding:7px 14px;cursor:pointer}
+button:disabled{opacity:.5;cursor:not-allowed}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--onaccent)}
+button.danger{background:var(--badsoft);border-color:var(--badsoft);color:var(--bad)}
+label{display:block;font-size:13px;color:var(--muted)}
+input,select{display:block;width:100%;margin-top:4px;font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:9px;padding:7px 10px}
+input[type=checkbox]{display:inline-block;width:auto;margin:0 6px 0 0;vertical-align:middle;accent-color:var(--accent)}
+.fields{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+.pwd{display:flex;gap:6px;align-items:flex-end}.pwd input{flex:1}
+.switch{position:relative;vertical-align:middle;width:46px;height:26px;border-radius:99px;border:0;background:var(--line);padding:0}
+.switch:after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:.2s;box-shadow:0 1px 3px #0004}
+.switch.on{background:var(--accent)}.switch.on:after{left:23px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:11px 8px;border-bottom:1px solid var(--line)}
+th{font-size:13px}tr:last-child td{border-bottom:0}
+.status td:first-child{color:var(--muted);width:38%}
+.act{white-space:nowrap;text-align:right}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
+.tabs button{border-color:transparent;background:none;color:var(--muted)}.tabs button.on{background:var(--off);color:var(--text)}.tabs button.primary{background:var(--accent);color:var(--onaccent)}
+.values{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px;margin-top:12px}
+.val{border:1px solid var(--line);border-radius:10px;padding:9px 11px;min-width:0}.val span{display:block;font-size:12px;color:var(--muted)}.val b{font-size:18px;overflow-wrap:anywhere}
+.path{display:flex;gap:6px;margin-bottom:14px}.node{flex:1;background:var(--card);border:1px solid var(--line);border-top:3px solid var(--accent);border-radius:10px;padding:10px 12px;min-width:0}
+.node.w{border-top-color:var(--warn)}.node.b{border-top-color:var(--bad)}.node b{display:block}.arrow{align-self:center;color:var(--muted)}
+.meter{height:8px;background:var(--off);border-radius:99px;overflow:hidden;margin:8px 0}.meter i{display:block;height:100%;width:0;background:var(--accent)}
+.save{position:sticky;bottom:10px;background:var(--card);border:1px solid var(--accent);border-radius:12px;padding:10px 14px;box-shadow:0 6px 20px #0002}
+code,pre{font-family:var(--mono);background:var(--off);border-radius:6px}code{padding:2px 6px;overflow-wrap:anywhere}pre{padding:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.note{border-left:3px solid var(--accent);background:var(--soft);padding:8px 12px;border-radius:0 8px 8px 0;margin-top:12px;font-size:13px}
+.shade{position:fixed;inset:0;background:#0006;z-index:5}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:min(560px,100%);background:var(--card);z-index:6;display:flex;flex-direction:column;border-left:2px solid var(--accent)}
+.dhead{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 16px;background:#1c2620;color:#eaf2ec}
+.dhead .mono{font-size:17px;font-weight:700}.dhead small{display:block;color:#9fb3a5;letter-spacing:.08em;text-transform:uppercase;font-size:11px}
+.dbody{overflow:auto;padding:14px 16px;flex:1}
+fieldset{border:1px solid var(--line);padding:0;margin:14px 0 0;min-width:0}
+legend{font-size:11px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;padding:0 6px;margin-left:8px}
+.prop{display:grid;grid-template-columns:150px 1fr;align-items:center;border-bottom:1px solid var(--line)}.prop:last-child{border-bottom:0}
+.prop>span{padding:6px 10px;font-size:13px;color:var(--muted);background:var(--side);align-self:stretch;display:flex;align-items:center}
+.prop>div{padding:4px 8px;min-width:0}
+.prop input,.prop select{margin:0;border-radius:3px;font-family:var(--mono);font-size:13px;padding:5px 8px}
+.dfoot{display:flex;gap:8px;justify-content:flex-end;padding:12px 16px;border-top:1px solid var(--line)}.dfoot .danger{margin-right:auto}
+@media(max-width:760px){
+ aside{top:auto;right:0;width:auto;flex-direction:row;justify-content:space-around;border-right:0;border-top:1px solid var(--line);padding:4px}
+ .logo{display:none}aside .push{margin:0}aside a{width:auto;flex:1;font-size:11px}
+ header,main{margin-left:0}header{padding:0 12px}.hide-s{display:none}
+ main{padding:16px 12px 110px}.path{flex-direction:column}.arrow{display:none}
+ .prop{grid-template-columns:110px 1fr}.save{bottom:72px}
+}
+</style>
+</head>
+<body>
+<aside id="nav"></aside>
+<header>
+  <b id="title"></b>
+  <div class="right">
+    <span class="chip hide-s" id="clock"></span>
+    <span class="chip hide-s mono" id="board">-</span>
+    <button id="theme"></button>
+  </div>
+</header>
+<main id="view">Loading...</main>
+<div id="drawer"></div>
+<script>
+"use strict";
+var C=null,S=null,M=null;                       /* settings, live status, Modbus table */
+var dev=0,edit=null,draft=null,isNew=false,dirty=false,busy=false;
+var testHex=null,testOut="";                    /* "Test a request" input and result */
+var DERIVED=[3,4,5];                            /* Multiply, Add, Average 3 */
+/* Time zones, minutes from UTC */
+var ZONES=[-720,-660,-600,-570,-540,-480,-420,-360,-300,-240,-210,-180,-120,-60,0,60,120,180,210,240,270,300,330,345,360,390,420,480,525,540,570,600,630,660,720,765,780,840];
+
+function $(id){return document.getElementById(id);}
+function esc(s){return String(s===undefined||s===null?"":s).replace(/[&<>"']/g,function(c){return "&#"+c.charCodeAt(0)+";";});}
+function two(n){return String(n).padStart(2,"0");}
+function now(){var d=new Date();return d.getFullYear()+"-"+two(d.getMonth()+1)+"-"+two(d.getDate())+" "+two(d.getHours())+":"+two(d.getMinutes())+":"+two(d.getSeconds());}
+function api(url,opt){return fetch(url,opt).then(function(r){if(!r.ok)return r.text().then(function(t){throw new Error(t||("HTTP "+r.status));});return r;});}
+function json(url){return api(url).then(function(r){return r.json();});}
+function form(obj){return {method:"POST",body:new URLSearchParams(obj)};}
+function pill(c,t){return '<span class="pill '+c+'">'+t+"</span>";}
+function field(label,value,attr){return "<label>"+label+'<input value="'+esc(value)+'" '+(attr||"")+"></label>";}
+function opts(list,sel){return list.map(function(o){var v=Array.isArray(o)?o[0]:o,t=Array.isArray(o)?o[1]:o;return '<option value="'+esc(v)+'"'+(String(v)===String(sel)?" selected":"")+">"+esc(t)+"</option>";}).join("");}
+function select(label,list,value,attr){return "<label>"+label+"<select "+(attr||"")+">"+opts(list,value)+"</select></label>";}
+function numbered(list){return list.map(function(t,i){return [i,t];});}
+function zone(m){var a=Math.abs(m);return "UTC"+(m<0?"-":"+")+two(Math.floor(a/60))+":"+two(a%60);}
+function quality(rssi){return rssi>=-55?"Excellent":rssi>=-67?"Good":rssi>=-78?"Fair":"Weak";}
+function hex(n){return n.toString(16).toUpperCase().padStart(2,"0");}
+function crc(b){var c=0xFFFF;b.forEach(function(x){c^=x;for(var i=0;i<8;i++)c=c&1?(c>>1)^0xA001:c>>1;});return [c&255,c>>8];}
+function hasData(){return S&&(S.sys.live||S.sys.epoch||S.sys.seq);}
+function devState(i){
+  var m=S&&S.modbus[i];
+  if(!m)return pill("off","-");
+  if(!m.enabled)return pill("off","Disabled");
+  if(!hasData())return pill("off","Waiting");
+  return m.online?pill("ok","Online"):pill("warn","Offline");
+}
+function lastValue(i,key){
+  var m=S&&S.modbus[i];
+  if(!m||!m.online)return "-";
+  var v=m.metrics.find(function(x){return x.k===key;});
+  return v?v.v:"-";
+}
+function withUnit(i,key,unit){var v=lastValue(i,key);return v==="-"?v:v+" "+unit;}
+
+/* ---------- dashboard ---------- */
+function dashboard(){
+  if(!S)return "Loading...";
+  var s=S.sys,on=S.modbus.filter(function(m){return m.enabled;}),up=on.filter(function(m){return m.online;}).length;
+  var ssid=esc(s.wifi_ssid)+(s.rssi?" ("+s.rssi+" dBm, "+quality(s.rssi)+")":"");
+  var h='<h1>Dashboard</h1><p class="sub">Updates every 3 seconds. Device values change at each telemetry reading.</p>';
+  h+='<div class="stats"><div class="card"><span>MQTT</span><b>'+(s.mqtt?"Connected":"Disconnected")+'</b></div><div class="card"><span>Devices online</span><b>'+up+" of "+on.length+'</b></div><div class="card"><span>Last telemetry seq</span><b>'+s.seq+"</b></div></div>";
+  var link=s.stm_age<0?"no reply from STM32":s.epoch?"last reading "+new Date(s.epoch*1000).toLocaleTimeString():"connected, waiting for a reading";
+  h+='<div class="path"><div class="node '+(hasData()&&up<on.length?"w":"")+'"><b>Devices</b><span class="muted small">'+(hasData()?up+" of "+on.length+" online":"waiting for first reading")+'</span></div><div class="arrow">&rarr;</div>'+
+     '<div class="node '+(s.stm_age<0?"b":hasData()?"":"w")+'"><b>Logger (STM32)</b><span class="muted small">'+link+'</span></div><div class="arrow">&rarr;</div>'+
+     '<div class="node '+(s.rssi?"":"w")+'"><b>Gateway (ESP32)</b><span class="muted small">'+esc(s.wifi_ssid)+'</span></div><div class="arrow">&rarr;</div>'+
+     '<div class="node '+(s.mqtt?"":"b")+'"><b>MQTT broker</b><span class="muted small">'+(s.mqtt?"Connected":"Disconnected")+"</span></div></div>";
+  h+='<div class="card"><h2>System status</h2><table class="status"><tbody>'+
+    [["Firmware version",esc(s.fw)],["Board ID",esc(s.board_id)],["Wi-Fi network (SSID)",ssid],["Device IP address","<b>"+esc(s.ip)+"</b>"],["MQTT broker",esc(s.mqtt_srv)],
+     ["MQTT connection",s.mqtt?pill("ok","CONNECTED"):pill("bad","DISCONNECTED")],["Last telemetry seq",s.seq]]
+    .map(function(r){return "<tr><td>"+r[0]+"</td><td>"+r[1]+"</td></tr>";}).join("")+"</tbody></table></div>";
+  h+='<div class="card"><h2>Relay control</h2><table><thead><tr><th>Channel</th><th>Pin</th><th>Status</th><th>Switch</th></tr></thead><tbody>'+
+    [1,2].map(function(n){var v=S.relays["r"+n]==1;return "<tr><td>Relay "+n+'</td><td class="mono">'+(n===1?"PA7":"PC0")+"</td><td>"+pill(v?"ok":"off",v?"ON":"OFF")+'</td><td><button class="switch '+(v?"on":"")+'" role="switch" aria-checked="'+v+'" aria-label="Relay '+n+'" data-relay="'+n+'"></button></td></tr>';}).join("")+"</tbody></table></div>";
+  h+='<div class="grid">'+S.modbus.map(function(m,i){
+    if(!m.enabled&&!m.name)return "";             /* empty device slot */
+    var list=m.online?m.metrics.slice(0,8):[];
+    return '<div class="card"><div class="row"><h2>'+esc(m.name)+"</h2>"+devState(i)+'</div><div class="muted small mono">'+esc(m.key)+"</div>"+
+      (list.length?'<div class="values">'+list.map(function(x){return '<div class="val"><span>'+esc(x.k)+"</span><b>"+esc(x.v)+"</b></div>";}).join("")+"</div>":'<p class="muted">'+(!m.enabled?"Disabled on the Devices page.":"No data.")+"</p>")+"</div>";
+  }).join("")+"</div>";
+  return h;
+}
+
+/* ---------- devices ---------- */
+/* The logger has a fixed table of device slots; only the used ones are shown. */
+function used(d){return !!(+d.en||d.pts.length||d.name);}
+function pointTotal(){return M.devices.reduce(function(n,x){return n+x.pts.length;},0);}
+function newPoint(n){return [1,1,"point_"+n,"New point","",3,0,1,0,1,0,0,0,0,0,-1,-1,-1];}
+function emptyDevice(){return {en:0,tpl:"custom",name:"",key:"",slave:1,ch:0,baud:9600,fmt:0,poll:5000,retry:15000,pts:[]};}
+/* Payload device keys must differ, e.g. when two meters use the same template. */
+function uniqueKey(key,at){
+  var k=key,n=2;
+  while(M.devices.some(function(x,i){return i!==at&&used(x)&&x.key===k;})){var end="_"+n++;k=key.slice(0,12-end.length)+end;}
+  return k;
+}
+function addDevice(){
+  var i=M.devices.findIndex(function(x){return !used(x);});
+  if(i<0||pointTotal()>=M.total)return;
+  var d=emptyDevice();
+  d.en=1;d.name="Device "+(i+1);d.key=uniqueKey("dev_"+(i+1),i);d.pts=[newPoint(1)];
+  while(M.devices.some(function(x){return used(x)&&+x.ch===0&&+x.slave===d.slave;}))d.slave++;
+  M.devices[i]=d;dev=i;testHex=null;testOut="";dirty=true;render();
+}
+function removeDevice(){
+  var d=M.devices[dev];
+  if(!confirm('Remove "'+(d.name||d.key)+'" and its '+d.pts.length+" points? Nothing changes on the logger until you save."))return;
+  M.devices[dev]=emptyDevice();testHex=null;testOut="";dirty=true;render();
+}
+function loadTemplate(n){
+  var o=M.devices[dev];
+  if(pointTotal()-o.pts.length+n.pts.length>M.total){alert("This template has "+n.pts.length+" points. The logger holds at most "+M.total+" points in total.");return;}
+  n.ch=o.ch;n.en=o.en;n.key=uniqueKey(n.key,dev);
+  if(M.devices.some(function(x,i){return i!==dev&&used(x)&&x.name===n.name;}))n.name=n.name.slice(0,21)+" "+(dev+1);
+  M.devices[dev]=n;dirty=true;render();
+}
+function devicesPage(){
+  if(!M){json("/api/modbus").then(function(m){M=m;render();}).catch(fail);return "Loading...";}
+  var list=M.devices.map(function(x,i){return i;}).filter(function(i){return used(M.devices[i]);});
+  if(list.indexOf(dev)<0)dev=list.length?list[0]:0;
+  var d=M.devices[dev],total=pointTotal(),full=total>=M.total;
+  var h='<h1>Devices</h1><p class="sub">'+list.length+" of "+M.devices.length+" devices &middot; "+total+" of "+M.total+" points &middot; configuration revision "+M.rev+" &middot; read-only Modbus RTU FC03/FC04</p>";
+  h+='<div class="tabs">'+list.map(function(i){var x=M.devices[i];return '<button class="'+(i===dev?"on":"")+'" data-dev="'+i+'">'+esc(x.name||("Device "+(i+1)))+' <span class="muted">'+x.pts.length+"</span></button>";}).join("")+
+    '<button class="primary" data-newdev="1"'+(list.length>=M.devices.length||full?" disabled":"")+">+ Add device</button></div>";
+  if(!list.length)return h+(dirty?saveBar():"");
+  h+='<div class="card"><div class="row"><h2>Connection <span id="dstate">'+devState(dev)+'</span></h2><span class="row"><label><input type="checkbox" data-k="en"'+(+d.en?" checked":"")+'>Enabled</label><button class="danger" data-rmdev="1">Remove device</button></span></div><div class="fields">'+
+    field("Display name",d.name,'maxlength="24" data-k="name"')+field("Payload device key",d.key,'maxlength="12" data-k="key"')+
+    select("RS485 port",[[0,"RS485-1"],[1,"RS485-2"],[2,"RS485-3"]],d.ch,'data-k="ch"')+field("Slave ID",d.slave,'type="number" min="1" max="247" data-k="slave"')+
+    select("Baud",[1200,2400,4800,9600,19200,38400,57600,115200],d.baud,'data-k="baud"')+select("Serial format",[[0,"8N1"],[1,"8N2"],[2,"8E1"]],d.fmt,'data-k="fmt"')+
+    field("Poll interval (ms)",d.poll,'type="number" min="100" data-k="poll"')+field("Offline retry (ms)",d.retry,'type="number" min="100" data-k="retry"')+"</div>"+
+    '<div class="row" style="justify-content:flex-start;align-items:flex-end;margin-top:14px">'+select("Template (device model)",[["goodwe","GoodWe GW10KT-DT"],["larkin","Larkin power meter"],["sungrow","Sungrow inverter"],["custom","Custom device"]],d.tpl,'id="tpl"')+'<button data-load="1">Load template</button></div>'+
+    '<div class="note">A <b>template</b> is a ready-made point list for one device model. Loading it <b>replaces</b> the points below; nothing changes on the logger until you save.</div></div>';
+  h+='<div class="card"><div class="row"><h2>Points ('+d.pts.length+" of "+M.max+')</h2><button class="primary" data-add="1"'+(d.pts.length>=M.max||full?" disabled":"")+">+ Add point</button></div><table><thead><tr><th>Use</th><th>Name</th><th class=\"hide-s\">Register</th><th class=\"hide-s\">Type</th><th>Last value</th><th></th></tr></thead><tbody>"+
+    d.pts.map(function(p,i){
+      var calc=DERIVED.indexOf(+p[12])>=0;
+      return '<tr><td><input type="checkbox" data-use="'+i+'"'+(+p[0]?" checked":"")+' aria-label="Use point"></td><td>'+esc(p[3]||p[2])+'<div class="muted small mono">'+esc(p[2])+'</div></td><td class="hide-s mono">'+(calc?"calculated":"FC0"+p[5]+" @ "+p[6])+'</td><td class="hide-s">'+esc(calc?M.calc[p[12]]:M.types[p[8]])+'</td><td data-v="'+esc(p[2])+'" data-u="'+esc(p[4])+'">'+esc(withUnit(dev,p[2],p[4]))+'</td><td class="act"><button data-edit="'+i+'">Edit</button> <button class="danger" data-del="'+i+'">Delete</button></td></tr>';
+    }).join("")+"</tbody></table></div>";
+  h+='<div class="card"><h2>Test a request</h2><p class="muted small">Reads once from this device\'s RS485 port with the settings above (saved or not). Functions 01 to 04 only; the CRC is added for you.</p><div class="row" style="flex-wrap:nowrap"><input id="hex" class="mono" maxlength="23" aria-label="Request bytes" value="'+esc(testHex===null?defaultHex(d):testHex)+'" style="margin:0"><button data-test="1">Send</button></div><div class="small mono" id="hexout">'+testOut+"</div></div>";
+  return h+(dirty?saveBar():"");
+}
+
+/* ---------- test a request ---------- */
+function hexs(b){return b.map(function(x){return hex(x);}).join(" ");}
+function defaultHex(d){
+  var p=d.pts.find(function(x){return +x[5]===3||+x[5]===4;}),a=p?+p[6]:0;
+  return hexs([+d.slave&255,p?+p[5]:3,a>>8&255,a&255,0,p?+p[7]:1]);
+}
+function testShow(html){testOut=html;if($("hexout"))$("hexout").innerHTML=html;}
+function note(c,t){return "<p>"+pill(c,esc(t))+"</p>";}
+/* Turns the response bytes into register or bit values. */
+function explain(req,r){
+  var n=r.length,c=crc(r.slice(0,n-2));
+  if(n<5||c[0]!==r[n-2]||c[1]!==r[n-1])return note("bad","Damaged response (CRC). Check baud, serial format and wiring.");
+  if(r[0]!==req[0]||(r[1]&127)!==req[1])return note("bad","The response does not match the request.");
+  if(r[1]&128)return note("bad","Exception "+hex(r[2])+": "+({1:"illegal function",2:"illegal data address",3:"illegal data value",4:"device failure",6:"device busy"}[r[2]]||"unknown"));
+  var data=r.slice(3,3+r[2]),addr=req[2]*256+req[3],qty=req[4]*256+req[5],h=note("ok","Good response");
+  if(req[1]<3){
+    var bits=[];for(var i=0;i<qty;i++)bits.push("<tr><td>"+(addr+i)+"</td><td>"+(data[i>>3]>>(i&7)&1)+"</td></tr>");
+    return h+"<table><thead><tr><th>Address</th><th>Bit</th></tr></thead><tbody>"+bits.join("")+"</tbody></table>";
+  }
+  var rows="";
+  for(var j=0;j+1<data.length;j+=2){
+    var u=data[j]*256+data[j+1];
+    rows+="<tr><td>"+(addr+j/2)+"</td><td>"+hex(data[j])+" "+hex(data[j+1])+"</td><td>"+u+"</td><td>"+(u>32767?u-65536:u)+"</td></tr>";
+  }
+  return h+"<table><thead><tr><th>Address</th><th>Hex</th><th>Unsigned</th><th>Signed</th></tr></thead><tbody>"+rows+"</tbody></table>";
+}
+function runTest(button){
+  var d=M.devices[dev],at=dev,raw=$("hex").value.replace(/\s+/g,""),b=[];
+  testHex=$("hex").value;
+  if(!/^[0-9a-f]{12}$/i.test(raw)){testShow(note("warn","Type 6 bytes: slave, function, address (2 bytes), count (2 bytes)."));return;}
+  for(var i=0;i<12;i+=2)b.push(parseInt(raw.substr(i,2),16));
+  var qty=b[4]*256+b[5];
+  if(b[0]<1||b[0]>247){testShow(note("warn","The slave ID must be 1 to 247."));return;}
+  if(b[1]<1||b[1]>4){testShow(note("warn","Only read functions 01 to 04 can be tested."));return;}
+  if(qty<1||qty>64){testShow(note("warn","The count must be 1 to 64."));return;}
+  var sent="<p>TX: "+hexs(b.concat(crc(b)))+"</p>";
+  button.disabled=true;testShow(sent+"<p>Waiting...</p>");
+  api("/api/modbus/test",form({ch:d.ch,baud:d.baud,fmt:d.fmt,hex:hexs(b)})).then(function(r){return r.json();})
+  .then(function(j){
+    var r=(j.rx.match(/../g)||[]).map(function(x){return parseInt(x,16);});
+    if(dev===at)testShow(sent+"<p>RX: "+hexs(r)+"</p>"+explain(b,r));
+  })
+  .catch(function(e){if(dev===at)testShow(sent+note("bad",e.message));})
+  .finally(function(){button.disabled=false;});
+}
+function saveBar(){return '<div class="save row" id="savebar"><span id="savemsg">Unsaved changes</span><span><button data-discard="1">Discard</button> <button class="primary" data-save="1">Validate, save and apply</button></span></div>';}
+function touched(){dirty=true;if(page()==="devices"&&!$("savebar"))$("view").insertAdjacentHTML("beforeend",saveBar());}
+
+/* point editor: a property sheet, like a SCADA tag configuration */
+function prop(label,html){return '<div class="prop"><span>'+label+"</span><div>"+html+"</div></div>";}
+function pin(i,attr){return '<input data-p="'+i+'" value="'+esc(draft[i])+'" '+(attr||"")+">";}
+function psel(i,list){return '<select data-p="'+i+'">'+opts(list,draft[i])+"</select>";}
+function pbox(i){return '<input type="checkbox" data-p="'+i+'"'+(+draft[i]?" checked":"")+">";}
+function frame(){
+  if(DERIVED.indexOf(+draft[12])>=0)return "Calculated from other points; nothing is read.";
+  var a=+draft[6]||0,f=[+M.devices[dev].slave,+draft[5],a>>8&255,a&255,0,+draft[7]||0];
+  return "Request: "+f.concat(crc(f)).map(function(b){return hex(b&255);}).join(" ");
+}
+function drawer(){
+  if(edit===null){$("drawer").innerHTML="";return;}
+  var d=M.devices[dev],src=[[-1,"-"]];
+  d.pts.forEach(function(p,i){if(i!==edit)src.push([i,p[2]]);});
+  $("drawer").innerHTML='<div class="shade" data-close="1"></div><div class="drawer" role="dialog" aria-label="Point configuration"><div class="dhead"><div><small>Tag configuration &middot; '+esc(d.key)+'</small><span class="mono">'+esc(draft[2])+'</span></div><span class="mono">'+esc(lastValue(dev,draft[2]))+" "+esc(draft[4])+'</span></div><div class="dbody"><div class="small muted mono" id="frame">'+esc(frame())+"</div>"+
+    "<fieldset><legend>1 Identification</legend>"+prop("Label",pin(3,'maxlength="24"'))+prop("MQTT key",pin(2,'maxlength="12"'))+prop("Unit",pin(4,'maxlength="8"'))+prop("Publish to MQTT",pbox(1))+"</fieldset>"+
+    "<fieldset><legend>2 Modbus source</legend>"+prop("Function code",psel(5,[[3,"03"],[4,"04"],[0,"none (calculated)"]]))+prop("Address (0-based)",pin(6,'type="number" min="0" max="65535"'))+prop("Register count",pin(7,'type="number" min="0" max="64"'))+prop("Data type",psel(8,numbered(M.types)))+"</fieldset>"+
+    "<fieldset><legend>3 Scaling</legend>"+prop("Scale",pin(9))+prop("Offset",pin(10))+prop("Decimals",pin(11,'type="number" min="0" max="6"'))+"</fieldset>"+
+    "<fieldset><legend>4 Calculation</legend>"+prop("Transform",psel(12,numbered(M.calc)))+prop("Aux register",pin(13,'type="number" min="0" max="65535"'))+prop("Parameter / bit",pin(14,'type="number" min="-1" max="15"'))+prop("Source A",psel(15,src))+prop("Source B",psel(16,src))+prop("Source C",psel(17,src))+"</fieldset>"+
+    '</div><div class="dfoot"><button class="danger" data-del="'+edit+'">Delete point</button><button data-close="1">Cancel</button><button class="primary" data-apply="1">Apply</button></div></div>';
+}
+function regsFor(t){t=+t;if(t===8)return +draft[7]||1;if(t>=19&&t<=21)return 4;return (t>=2&&t<=7)||(t>=9&&t<=14)?2:1;}
+function closeEditor(keep){
+  if(!keep&&isNew&&edit!==null)M.devices[dev].pts.splice(edit,1);
+  edit=null;isNew=false;
+}
+function applyPoint(){
+  var p=draft.slice(),pts=M.devices[dev].pts;
+  for(var i=5;i<18;i++){p[i]=Number(p[i]);if(!isFinite(p[i])){alert("A numeric field does not contain a number.");return;}}
+  if(+p[1]&&!p[2]){alert("A published point needs an MQTT key.");return;}
+  if(pts.some(function(x,j){return j!==edit&&+x[1]&&+p[1]&&x[2]===p[2];})){alert("The MQTT key must be unique within the device.");return;}
+  pts[edit]=p;closeEditor(true);dirty=true;render();
+}
+function deletePoint(i){
+  var pts=M.devices[dev].pts;
+  var user=pts.find(function(x,j){return j!==i&&DERIVED.indexOf(+x[12])>=0&&x.slice(15,+x[12]===5?18:17).some(function(s){return +s===i;});});
+  if(user){alert('"'+pts[i][2]+'" is used to calculate "'+user[2]+'". Change or delete that point first.');return;}
+  if(!confirm('Delete point "'+pts[i][2]+'"?'))return;
+  pts.splice(i,1);
+  pts.forEach(function(x){for(var k=15;k<18;k++){if(+x[k]===i)x[k]=-1;else if(+x[k]>i)x[k]=x[k]-1;}});
+  edit=null;isNew=false;dirty=true;render();
+}
+function save(){
+  var body={devices:M.devices.map(function(d){
+    var o=Object.assign({},d);
+    ["slave","ch","baud","fmt","poll","retry"].forEach(function(k){o[k]=Number(o[k]);});
+    o.en=o.en?1:0;return o;})};
+  $("savemsg").textContent="Saving...";
+  api("/modbus",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
+  .then(function(){dirty=false;M=null;render();})
+  .catch(function(e){if($("savemsg"))$("savemsg").innerHTML='<span class="pill bad">'+esc(e.message)+"</span>";});
+}
+
+/* ---------- settings ---------- */
+function pwd(label,name,isSet){return "<label>"+label+'<div class="pwd"><input type="password" name="'+name+'" maxlength="63" placeholder="'+(isSet?"leave empty to keep current":"not set")+'"><button type="button" data-show="1">Show</button></div></label>';}
+function settings(){
+  return '<h1>Settings</h1><p class="sub">Wi-Fi, MQTT and publishing.</p>'+
+  '<div class="stats"><div class="card"><span>Device IP</span><b>'+esc(C.ip)+'</b></div><div class="card"><span>Wi-Fi signal</span><b>'+(C.rssi?C.rssi+" dBm":"N/A")+"</b>"+(C.rssi?'<span class="small">'+quality(C.rssi)+"</span>":"")+'</div><div class="card"><span>Current mode</span><b style="font-size:16px">'+esc(C.mode)+"</b></div></div>"+
+  '<div class="card"><div class="row"><h2>Wi-Fi settings</h2><button data-scan="1">Scan Wi-Fi</button></div><div id="scan"></div><div class="fields">'+field("Wi-Fi SSID",C.wifi_ssid,'name="wifi_ssid" id="ssid" maxlength="63" required')+pwd("Wi-Fi password","wifi_pass",C.wifi_pass_set)+"</div></div>"+
+  '<div class="card"><h2>MQTT broker settings</h2><div class="fields">'+field("Broker host / IP",C.mqtt_server,'name="mqtt_server" maxlength="127"')+field("Broker port",C.mqtt_port,'type="number" name="mqtt_port"')+field("Board ID (14 characters)",C.board_id,'name="board_id" maxlength="31"')+field("MQTT username",C.mqtt_user,'name="mqtt_user" maxlength="63"')+pwd("MQTT password","mqtt_pass",C.mqtt_pass_set)+"</div></div>"+
+  '<div class="card"><h2>Time zone</h2><div class="fields">'+select("Local time (CSV files, console and display)",ZONES.map(function(m){return [m,zone(m)];}),C.tz,'name="tz"')+'</div><p class="small muted">MQTT timestamps always stay UTC.</p></div>'+
+  '<div class="card"><h2>Transmission and topics</h2><div class="fields">'+field("Telemetry send interval (minutes)",C.send_interval,'type="number" min="1" max="60" name="send_interval"')+field("Telemetry topic",C.topic_telemetry,'name="topic_telemetry" maxlength="127"')+field("Status / LWT topic",C.topic_status,'name="topic_status" maxlength="127"')+field("Relay command topic",C.topic_cmd,'name="topic_cmd" maxlength="127"')+'</div><p><button class="primary" data-settings="1">Save and reboot</button></p></div>';
+}
+function scan(){
+  var box=$("scan");if(!box)return;
+  fetch("/api/wifi-scan").then(function(r){
+    if(r.status===202){box.textContent="Scanning...";setTimeout(scan,1000);return null;}
+    if(!r.ok)throw 0;return r.json();
+  }).then(function(n){
+    if(!n)return;
+    box.innerHTML=n.length?"<table><thead><tr><th>SSID</th><th>Signal</th><th>Lock</th><th></th></tr></thead><tbody>"+n.map(function(x){return "<tr><td><b>"+esc(x.ssid)+"</b></td><td>"+x.rssi+" dBm ("+quality(x.rssi)+")</td><td>"+(x.secure?"Yes":"No")+'</td><td class="act"><button data-ssid="'+esc(x.ssid)+'">Select</button></td></tr>';}).join("")+"</tbody></table>":"No Wi-Fi networks found.";
+  }).catch(function(){box.textContent="Wi-Fi scan failed. Try again.";});
+}
+function restarting(){
+  dirty=false;edit=null;S=null;C=null;
+  $("drawer").innerHTML="";
+  $("view").innerHTML="<h1>Restarting...</h1><p>The gateway is restarting. This page reloads in 10 seconds.</p>";
+  setTimeout(function(){location.reload();},10000);
+}
+function saveSettings(data){api("/settings",form(data)).then(restarting).catch(fail);}
+
+/* ---------- system ---------- */
+function systemPage(){
+  return '<h1>System</h1><p class="sub">Board '+esc(C.board_id)+" &middot; firmware "+esc(C.fw)+"</p>"+
+  '<div class="card"><div class="row"><h2>Clock (NTP)</h2><button class="primary" data-ntp="1">Sync NTP to STM32</button></div><table class="status"><tbody><tr><td>NTP clock time</td><td class="mono" id="ntp">'+esc(S?S.sys.ntp:"-")+'</td></tr><tr><td>Browser local time</td><td class="mono" id="local">'+now()+'</td></tr></tbody></table><p class="small muted">Without internet, the button sends this browser\'s time instead.</p><span class="small" id="ntpmsg"></span></div>'+
+  '<div class="card"><h2>Upload firmware.bin</h2><p class="muted">Select a PlatformIO application image. It is written to the inactive OTA partition.</p><input type="file" id="fwfile" accept=".bin"><p><button class="primary" id="otabtn" data-ota="1">Upload and install</button></p><div class="meter"><i id="otabar"></i></div><b id="otamsg">Idle</b></div>'+
+  '<div class="card"><h2>Remote OTA through MQTT</h2><div class="fields">'+field("HTTPS OTA manifest URL",C.ota_manifest_url,'id="manifest" maxlength="383" placeholder="https://.../latest.json"')+'</div><p class="small muted">Used when an MQTT fwupdate command arrives. HTTP URLs are rejected.</p><p><button data-url="1">Save and reboot</button></p><p>Publish a non-retained message to <code>'+esc(C.topic_cmd)+'</code>:</p><pre>'+esc('{"cmd":"fwupdate","requestId":"ota-001","target":"'+C.board_id+'"}')+"</pre></div>"+
+  '<div class="card row"><span>Restart the gateway</span><button class="danger" data-reboot="1">Reboot system</button></div>';
+}
+function upload(){
+  var f=$("fwfile").files[0],m=$("otamsg"),b=$("otabtn");
+  if(!f){m.textContent="Select firmware.bin first.";return;}
+  if(!/\.bin$/i.test(f.name)){m.textContent="The selected file must end with .bin.";return;}
+  if(!confirm("Install "+f.name+" and reboot the gateway?"))return;
+  var d=new FormData(),x=new XMLHttpRequest();
+  d.append("firmware",f);
+  x.open("POST","/api/ota/upload?csrf="+encodeURIComponent(C.csrf));
+  b.disabled=true;m.textContent="Uploading...";
+  x.upload.onprogress=function(e){if(e.lengthComputable)$("otabar").style.width=Math.round(e.loaded*100/e.total)+"%";};
+  x.onload=function(){var r={};try{r=JSON.parse(x.responseText);}catch(e){}m.textContent=r.message||r.error||("HTTP "+x.status);if(x.status!==200)b.disabled=false;};
+  x.onerror=function(){m.textContent="Upload connection failed.";b.disabled=false;};
+  x.send(d);
+}
+
+/* ---------- shell ---------- */
+var PAGES={
+  dashboard:[dashboard,"Dashboard",'<path d="M4 18a8 8 0 1 1 16 0z"/><path d="M12 15l4-4"/>'],
+  devices:[devicesPage,"Devices",'<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>'],
+  settings:[settings,"Settings",'<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>'],
+  system:[systemPage,"System",'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>']
+};
+var PATHS={"/settings":"settings","/modbus":"devices","/update":"system"};
+function page(){var p=location.hash.slice(1);return PAGES[p]?p:PATHS[location.pathname]||"dashboard";}
+function render(){
+  if(!C)return;
+  var cur=page();
+  $("nav").innerHTML='<div class="logo">RL</div>'+Object.keys(PAGES).map(function(k){return '<a href="#'+k+'" class="'+(k===cur?"on":"")+(k==="settings"?" push":"")+'"><svg viewBox="0 0 24 24">'+PAGES[k][2]+"</svg>"+PAGES[k][1]+"</a>";}).join("");
+  $("title").textContent=PAGES[cur][1];
+  $("board").textContent=C.board_id;
+  $("view").innerHTML=PAGES[cur][0]();
+  drawer();
+}
+function fail(e){alert(e.message||"Request failed");}
+/* Live refresh touches only read-only parts, so typed input is never lost. */
+function poll(){
+  if(!C||document.hidden||busy||page()==="settings")return;
+  busy=true;
+  json("/api/status").then(function(s){
+    S=s;var p=page();
+    if(p==="dashboard")$("view").innerHTML=dashboard();
+    else if(p==="system"&&$("ntp"))$("ntp").textContent=s.sys.ntp;
+    else if(p==="devices"&&M){
+      if($("dstate"))$("dstate").innerHTML=devState(dev);
+      document.querySelectorAll("[data-v]").forEach(function(el){el.textContent=withUnit(dev,el.dataset.v,el.dataset.u);});
+    }
+  }).catch(function(){}).finally(function(){busy=false;});
+}
+function setTheme(t){document.documentElement.dataset.theme=t;$("theme").textContent=t==="dark"?"Light":"Dark";try{localStorage.setItem("theme",t);}catch(e){}}
+
+document.addEventListener("click",function(e){
+  var t=e.target.closest("button,[data-close]");if(!t)return;
+  var s=t.dataset;
+  if(t.id==="theme")setTheme(document.documentElement.dataset.theme==="dark"?"light":"dark");
+  else if(s.relay){t.disabled=true;api("/relay?ajax=1",form({ch:s.relay,st:t.classList.contains("on")?0:1})).then(function(){t.classList.toggle("on");setTimeout(poll,800);}).catch(function(){alert("Failed to send relay command");}).finally(function(){t.disabled=false;});}
+  else if(s.dev!==undefined){dev=+s.dev;testHex=null;testOut="";render();}
+  else if(s.test)runTest(t);
+  else if(s.load){
+    if(!confirm("Replace all points of this device with the template?"))return;
+    json("/api/modbus/template?name="+$("tpl").value).then(loadTemplate).catch(fail);
+  }
+  else if(s.newdev)addDevice();
+  else if(s.rmdev)removeDevice();
+  else if(s.add){var pts=M.devices[dev].pts;pts.push(newPoint(pts.length+1));edit=pts.length-1;draft=pts[edit].slice();isNew=true;touched();render();}
+  else if(s.edit!==undefined){edit=+s.edit;draft=M.devices[dev].pts[edit].slice();isNew=false;drawer();}
+  else if(s.del!==undefined)deletePoint(+s.del);
+  else if(s.apply)applyPoint();
+  else if(s.close){closeEditor(false);render();}
+  else if(s.save)save();
+  else if(s.discard){if(confirm("Discard your changes?")){dirty=false;M=null;render();}}
+  else if(s.scan)scan();
+  else if(s.ssid!==undefined)$("ssid").value=s.ssid;
+  else if(s.show){var i=t.previousElementSibling;i.type=i.type==="password"?"text":"password";t.textContent=i.type==="password"?"Show":"Hide";}
+  else if(s.settings){
+    var data={},bad=null;
+    document.querySelectorAll("#view input[name],#view select[name]").forEach(function(el){data[el.name]=el.value;if(!el.checkValidity())bad=el;});
+    if(bad)bad.reportValidity();else saveSettings(data);
+  }
+  else if(s.url)saveSettings({ota_manifest_url:$("manifest").value});
+  else if(s.reboot){if(confirm("Reboot the gateway?"))api("/restart",{method:"POST"}).then(restarting).catch(fail);}
+  else if(s.ota)upload();
+  else if(s.ntp){
+    t.disabled=true;$("ntpmsg").textContent="Synchronizing...";
+    json2("/api/ntp-sync?epoch="+Math.floor(Date.now()/1000)).then(function(r){if($("ntpmsg"))$("ntpmsg").textContent=r.message||r.error||"Sync failed";}).finally(function(){t.disabled=false;});
+  }
+});
+function json2(url){return fetch(url,{method:"POST"}).then(function(r){return r.json();}).catch(function(){return {error:"Connection error"};});}
+document.addEventListener("input",function(e){
+  var el=e.target,v=el.type==="checkbox"?(el.checked?1:0):el.value;
+  if(el.id==="hex")testHex=v;
+  else if(el.dataset.p!==undefined){
+    var i=+el.dataset.p;draft[i]=v;
+    if(i===8)draft[7]=regsFor(v);
+    if(i===12){if(DERIVED.indexOf(+v)>=0){draft[5]=0;draft[7]=0;}else if(!+draft[5]){draft[5]=3;draft[7]=regsFor(draft[8]);}}
+    if(i===8||i===12)drawer();else $("frame").textContent=frame();
+  }
+  else if(el.dataset.k){M.devices[dev][el.dataset.k]=el.dataset.k==="en"?v:el.value;touched();}
+  else if(el.dataset.use!==undefined){M.devices[dev].pts[el.dataset.use][0]=v;touched();}
+});
+window.addEventListener("hashchange",function(){closeEditor(false);render();poll();});
+window.addEventListener("beforeunload",function(e){if(dirty){e.preventDefault();e.returnValue="";}});
+function tick(){$("clock").textContent=now();if($("local"))$("local").textContent=now();}
+tick();setInterval(tick,1000);
+setInterval(poll,3000);
+var saved=null;try{saved=localStorage.getItem("theme");}catch(e){}
+setTheme(saved||"light");
+json("/api/config").then(function(c){C=c;render();poll();}).catch(function(){$("view").textContent="Cannot reach the gateway. Reload the page.";});
+</script>
+</body>
+</html>

@@ -17,6 +17,10 @@ private:
     static void handleApiConfig();
     static void handleApiModbus();
     static void handleApiTemplate();
+    static void handleApiTemplates();
+    static void handleApiTemplateFile();
+    static void handleSaveTemplate();
+    static void handleDeleteTemplate();
     static void handleSaveSettings();
     static void handleRelayToggle();
     static void handleRestart();
