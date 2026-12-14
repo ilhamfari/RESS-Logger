@@ -1,0 +1,98 @@
+// Runs the web page script with a stand-in DOM and clicks through the device actions.
+const fs = require("fs"), vm = require("vm"), assert = require("assert");
+const html = fs.readFileSync(process.argv[2], "utf8");
+const src = html.match(/<script>([\s\S]*)<\/script>/)[1];
+
+const els = {}, handlers = {}, alerts = [];
+function el(id) { return els[id] || (els[id] = { id, innerHTML: "", textContent: "", value: "", dataset: {}, style: {}, insertAdjacentHTML(_, h) { this.innerHTML += h; }, classList: { toggle() {}, contains() { return false; } } }); }
+let posted = null;
+const ctx = {
+  console, URLSearchParams, setTimeout() {}, setInterval() {},
+  alert: (m) => alerts.push(m), confirm: () => true,
+  localStorage: { getItem() { return null; }, setItem() {} },
+  location: { hash: "#devices", pathname: "/" },
+  window: { addEventListener() {} },
+  document: { getElementById: el, documentElement: { dataset: {} }, addEventListener(t, f) { handlers[t] = f; }, querySelectorAll() { return []; } },
+  fetch(url, opt) { if (url === "/modbus") posted = JSON.parse(opt.body); return new Promise(() => {}); },
+};
+vm.createContext(ctx);
+vm.runInContext(src, ctx);
+const run = (code) => vm.runInContext(code, ctx);
+const click = (dataset) => { const t = { dataset, id: "", closest() { return t; } }; handlers.click({ target: t }); };
+
+const point = (k) => [1, 1, k, k, "", 3, 0, 1, 0, 1, 0, 0, 0, 0, 0, -1, -1, -1];
+const device = (name, key, n, en) => ({ en, tpl: "larkin", name, key, slave: 1, ch: 0, baud: 9600, fmt: 2, poll: 1000, retry: 5000, pts: Array.from({ length: n }, (_, i) => point("p" + i)) });
+const empty = () => ({ en: 0, tpl: "", name: "", key: "", slave: 1, ch: 0, baud: 9600, fmt: 0, poll: 5000, retry: 15000, pts: [] });
+const devices = [device("GoodWe", "inv_gw", 41, 1), device("Larkin power meter", "meter_lk", 30, 1), device("Device 3", "dev_3", 1, 0)];
+while (devices.length < 16) devices.push(empty());
+ctx.data = { rev: 3, max: 64, total: 256, types: ["U16"], calc: ["Linear"], devices };
+run('C={board_id:"B"};M=data;render();');
+const view = () => el("view").innerHTML;
+const tabs = () => (view().match(/data-dev="/g) || []).length;
+
+assert.strictEqual(tabs(), 3);
+assert(view().includes("3 of 16 devices &middot; 72 of 256 points"));
+
+click({ newdev: "1" });
+assert.strictEqual(tabs(), 4);
+assert.strictEqual(run("dev"), 3);
+let d = run("M.devices[3]");
+assert.strictEqual(d.name, "Device 4"); assert.strictEqual(d.key, "dev_4"); assert.strictEqual(d.slave, 2); assert.strictEqual(d.pts.length, 1);
+
+// template on the new device: same model as device 2, so key and name must change
+run('loadTemplate(' + JSON.stringify(device("Larkin power meter", "meter_lk", 30, 1)) + ')');
+d = run("M.devices[3]");
+assert.strictEqual(d.key, "meter_lk_2"); assert.strictEqual(d.name, "Larkin power meter 4");
+
+// fill all 16 slots
+for (let i = 4; i < 16; i++) click({ newdev: "1" });
+assert.strictEqual(tabs(), 16);
+assert(/data-newdev="1" disabled/.test(view()));
+assert.strictEqual(new Set(run("M.devices.map(function(x){return x.key;})")).size, 16);
+assert(run("M.devices.every(function(x){return x.key.length<=12&&x.name.length<=24;})"));
+
+// remove one, its slot is used again
+run("dev=5"); click({ rmdev: "1" });
+assert.strictEqual(tabs(), 15);
+click({ newdev: "1" });
+assert.strictEqual(run("dev"), 5);
+
+// 256 point limit
+let total = run("pointTotal()");
+run("M.devices[5].pts=[]; while(M.devices[5].pts.length<" + (256 - (total - 1)) + ")M.devices[5].pts.push(newPoint(M.devices[5].pts.length+1)); render();");
+assert.strictEqual(run("pointTotal()"), 256);
+assert(/data-add="1" disabled/.test(view()) && /data-newdev="1" disabled/.test(view()));
+alerts.length = 0;
+run("dev=3; render()");        // 30 points here, the template below has 82
+run('loadTemplate({en:1,tpl:"goodwe",name:"x",key:"y",slave:1,ch:0,baud:9600,fmt:0,poll:5000,retry:15000,pts:M.devices[0].pts.concat(M.devices[0].pts)})');
+assert(alerts[0].includes("at most 256"));
+
+// every device removed: the page still works
+for (let i = 0; i < 16; i++) run("M.devices[" + i + "]=emptyDevice()");
+run("render()");
+assert.strictEqual(tabs(), 0); assert(view().includes("+ Add device"));
+click({ newdev: "1" });
+assert.strictEqual(tabs(), 1);
+
+// save always posts all 16 slots
+el("savemsg");
+click({ save: "1" });
+assert.strictEqual(posted.devices.length, 16);
+assert.strictEqual(posted.devices[0].en, 1); assert.strictEqual(posted.devices[1].pts.length, 0);
+
+// dashboard hides empty slots and keeps configured but disabled devices
+ctx.status = { sys: { live: true, stm_age: 1, seq: 1, rssi: -50, wifi_ssid: "w" }, relays: {}, modbus: ["GoodWe", "Larkin", "Device 3"].concat(Array(13).fill("")).map((name, i) => ({ name, key: "k", enabled: i < 2, online: i < 2, metrics: [] })) };
+const dash = run("S=status; dashboard()");
+assert.strictEqual((dash.match(/class="card"><div class="row"><h2>/g) || []).length, 3);
+// settings page: the zone is shown and sent with the other settings
+const cfg = { ip: "1", rssi: -50, mode: "m", board_id: "B", tz: 420, send_interval: 1, csrf: "x" };
+ctx.cfg = cfg;
+const page = run("C=cfg; settings()");
+assert(page.includes('<option value="420" selected>UTC+07:00</option>'));
+assert(page.includes('<option value="-210">UTC-03:30</option>') && page.includes('<option value="345">UTC+05:45</option>'));
+let sent = null;
+ctx.fetch = (url, opt) => { sent = [url, opt.body.toString()]; return new Promise(() => {}); };
+ctx.document.querySelectorAll = (q) => { assert(q.includes("select[name]")); return [{ name: "tz", value: "480", checkValidity: () => true }]; };
+click({ settings: "1" });
+assert.deepStrictEqual(sent, ["/settings", "tz=480"]);
+console.log("web page checks ok");

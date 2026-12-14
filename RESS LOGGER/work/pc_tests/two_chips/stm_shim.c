@@ -1,0 +1,162 @@
+/* The STM32 side: real modules, fake hardware. Driven by test.cpp. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "esp_bridge.h"
+#include "settings_store.h"
+#include "flash_queue.h"
+#include "modbus_master.h"
+#include "at24c256.h"
+#include "w25q16.h"
+#include "health.h"
+
+#define CHECK(c) do { if (!(c)) { printf("FAIL stm line %d: %s\n", __LINE__, #c); exit(1); } } while (0)
+
+/* from test.cpp */
+void link_to_esp(const uint8_t *d, size_t n);
+
+int hiwdg;
+SPI_HandleTypeDef hspi3;
+I2C_HandleTypeDef hi2c1;
+static UART_HandleTypeDef s_uart = { { 115200 }, 0 };
+static uint8_t *s_rx_ptr;
+static uint32_t s_tick;
+unsigned stm_reports;
+
+uint32_t HAL_GetTick(void) { return s_tick; }
+void HAL_Delay(uint32_t ms) { s_tick += ms; }
+void Health_Report(HealthComp_t c, int reason, const char *d) { printf("health %d.%d %s\n", c, reason, d); stm_reports++; }
+HAL_StatusTypeDef HAL_UART_Init(UART_HandleTypeDef *h) { (void)h; return HAL_OK; }
+HAL_StatusTypeDef HAL_UART_Transmit(UART_HandleTypeDef *h, const uint8_t *d, uint16_t n, uint32_t t) { (void)h; (void)t; link_to_esp(d, n); return HAL_OK; }
+HAL_StatusTypeDef HAL_UART_Receive_IT(UART_HandleTypeDef *h, uint8_t *d, uint16_t n) { (void)h; (void)n; s_rx_ptr = d; return HAL_OK; }
+
+/* EEPROM and flash in RAM */
+static uint8_t s_eeprom_data[32768];
+void AT24C256_Init(AT24C256_Handle_t *dev, I2C_HandleTypeDef *h) { dev->hi2c = h; }
+HAL_StatusTypeDef AT24C256_Read(AT24C256_Handle_t *dev, uint16_t a, uint8_t *d, uint16_t n) { (void)dev; CHECK(a + n <= 32768); memcpy(d, &s_eeprom_data[a], n); return HAL_OK; }
+HAL_StatusTypeDef AT24C256_Write(AT24C256_Handle_t *dev, uint16_t a, const uint8_t *d, uint16_t n) { (void)dev; CHECK(a + n <= 32768); memcpy(&s_eeprom_data[a], d, n); return HAL_OK; }
+
+static uint8_t s_flash[16u * 1024u * 1024u];
+void W25Q16_Init(W25Q16_Handle_t *d, SPI_HandleTypeDef *s, GPIO_TypeDef *p, uint16_t n) { (void)d; (void)s; (void)p; (void)n; }
+HAL_StatusTypeDef W25Q16_ReadJedecId(W25Q16_Handle_t *d, uint8_t id[3]) { (void)d; id[0] = 0xEF; id[1] = 0x40; id[2] = 0x18; return HAL_OK; }
+HAL_StatusTypeDef W25Q16_Read(W25Q16_Handle_t *d, uint32_t a, uint8_t *o, uint32_t n) { (void)d; memcpy(o, &s_flash[a], n); return HAL_OK; }
+HAL_StatusTypeDef W25Q16_Write(W25Q16_Handle_t *d, uint32_t a, const uint8_t *in, uint32_t n) { (void)d; for (uint32_t i = 0; i < n; i++) s_flash[a + i] &= in[i]; return HAL_OK; }
+HAL_StatusTypeDef W25Q16_EraseSector(W25Q16_Handle_t *d, uint32_t a) { (void)d; memset(&s_flash[a & ~4095u], 0xFF, 4096); return HAL_OK; }
+HAL_StatusTypeDef W25Q16_StartEraseSector(W25Q16_Handle_t *d, uint32_t a) { return W25Q16_EraseSector(d, a); }
+bool W25Q16_IsBusy(W25Q16_Handle_t *d) { (void)d; return false; }
+
+/* Modbus: every register holds its own address. */
+static ModbusDevice_t *s_devices[MB_MAX_DEVICES];
+static unsigned s_device_count;
+bool Modbus_RegisterDevice(ModbusDevice_t *d) { if (s_device_count >= MB_MAX_DEVICES) return false; s_devices[s_device_count++] = d; return true; }
+bool Modbus_SelectChannel(uint8_t c) { return c < 3; }
+void Modbus_SetLineSettings(uint32_t b, ModbusFormat_t f) { (void)b; (void)f; }
+ModbusStatus_t Modbus_ReadRegisters(uint8_t slave, uint8_t fc, uint16_t start, uint16_t count, uint8_t *out, uint8_t *exc)
+{
+    (void)slave; (void)fc; (void)exc;
+    CHECK(count >= 1 && count <= 64);
+    for (uint16_t i = 0; i < count; i++) { uint16_t v = (uint16_t)(start + i); out[2 * i] = v >> 8; out[2 * i + 1] = v & 0xFF; }
+    return MB_OK;
+}
+ModbusStatus_t Modbus_WriteRegister(uint8_t a, uint16_t b, uint16_t c, uint8_t *d) { (void)a; (void)b; (void)c; (void)d; return MB_OK; }
+ModbusStatus_t Modbus_RawTransaction(uint8_t c, const uint8_t *tx, uint16_t n, uint8_t *rx, uint16_t cap, uint16_t *len, uint32_t t) { (void)c; (void)tx; (void)n; (void)rx; (void)cap; (void)t; *len = 0; return MB_ERR_TIMEOUT; }
+uint16_t Modbus_U16(const uint8_t *d, uint16_t i) { return (uint16_t)((d[2 * i] << 8) | d[2 * i + 1]); }
+const char *Modbus_StatusStr(ModbusStatus_t s) { (void)s; return "?"; }
+
+static int s_applied;
+static uint32_t s_acked_seq;
+static int s_acked_ok = -1;
+static void Applied(void) { s_applied++; }
+static void AckTele(uint32_t seq, bool ok) { s_acked_seq = seq; s_acked_ok = ok; }
+
+void stm_boot(void)
+{
+    static const ESP_Handlers_t h = { .on_config_applied = Applied, .on_ack_tele = AckTele };
+    CM_Init();
+    Settings_Init();
+    ESP_Bridge_Init(&s_uart, &h);
+    CHECK(s_uart.Init.BaudRate == 460800);
+    CHECK(FlashQueue_Init());
+}
+
+void stm_feed(uint8_t byte)
+{
+    *s_rx_ptr = byte;
+    HAL_UART_RxCpltCallback(&s_uart);
+    if (byte == '\n') ESP_Bridge_Process();
+}
+
+int stm_applied(void) { return s_applied; }
+int stm_acked(uint32_t *seq) { *seq = s_acked_seq; return s_acked_ok; }
+unsigned stm_devices(void) { return CM_GetEnabledDeviceCount(); }
+unsigned stm_points(void) { uint16_t n; (void)CM_GetPoints(&n); return n; }
+uint32_t stm_revision(void) { return CM_GetRevision(); }
+
+/* Save to EEPROM, forget everything, load again. */
+void stm_eeprom_roundtrip(void)
+{
+    uint16_t before = 0, after = 0;
+    static CM_PointConfig_t points[CM_MAX_POINTS];
+    static CM_DeviceConfig_t devices[CM_MAX_DEVICES];
+    const CM_PointConfig_t *p = CM_GetPoints(&before);
+    memcpy(points, p, sizeof(points));
+    memcpy(devices, CM_GetDevices(), sizeof(devices));
+    uint32_t rev = CM_GetRevision();
+    CHECK(Settings_SaveConfig());
+    CM_Init();
+    s_device_count = 0;
+    CHECK(CM_GetEnabledDeviceCount() == 0);
+    CHECK(Settings_LoadConfig());
+    p = CM_GetPoints(&after);
+    CHECK(after == before && CM_GetRevision() == rev);
+    CHECK(memcmp(points, p, before * sizeof(*p)) == 0);
+    CHECK(memcmp(devices, CM_GetDevices(), sizeof(devices)) == 0);
+}
+
+/* Poll every device, take a record, queue it in flash, read it back, send it.
+ * Returns the number of values the record should carry. */
+unsigned stm_record(uint32_t seq)
+{
+    static RessSnapshot_t live, back;
+    for (unsigned i = 0; i < s_device_count; i++)
+    {
+        if (!s_devices[i]->enabled) continue;
+        CHECK(s_devices[i]->poll(s_devices[i]));
+        s_devices[i]->is_online = true;
+    }
+    memset(&live, 0, sizeof(live));
+    live.valid = live.time_valid = true;
+    live.seq = seq;
+    live.epoch = 1797000000u + seq;
+    live.time = (DS3231_Time_t){ 2026, 12, 13, 1, 2, 0 };
+    CHECK(CM_GetSnapshot(&live.modbus));
+
+    CHECK(FlashQueue_Push(&live));
+    FlashQueue_Process();
+    CHECK(FlashQueue_Peek(FQ_MQTT, &back) == FQ_OK);
+    CHECK(back.seq == seq && back.modbus.device_count == live.modbus.device_count);
+    CHECK(back.modbus.point_count == live.modbus.point_count);
+
+    unsigned values = 0;
+    for (unsigned slot = 0; slot < CM_MAX_DEVICES; slot++)
+    {
+        const CM_DeviceSnapshot_t *a = &live.modbus.devices[slot], *b = &back.modbus.devices[slot];
+        CHECK(a->enabled == b->enabled && a->point_count == b->point_count && a->first_point == b->first_point);
+        if (!a->enabled) continue;
+        CHECK(a->online == b->online && strcmp(a->device_key, b->device_key) == 0);
+        for (unsigned i = 0; i < a->point_count; i++)
+        {
+            const CM_SnapshotPoint_t *x = &live.modbus.points[a->first_point + i];
+            const CM_SnapshotPoint_t *y = &back.modbus.points[b->first_point + i];
+            CHECK(strcmp(x->key, y->key) == 0 && x->value.valid == y->value.valid);
+            if (!x->value.valid) continue;
+            values++;
+            CHECK(x->value.type == y->value.type && x->value.decimals == y->value.decimals);
+            if (x->value.type == CM_VALUE_TEXT) CHECK(strcmp(x->value.value.text, y->value.value.text) == 0);
+            else CHECK(x->value.value.u32 == y->value.value.u32);
+        }
+    }
+    CHECK(ESP_Bridge_SendSnapshot(&back));
+    FlashQueue_Done(FQ_MQTT, seq);
+    return values;
+}

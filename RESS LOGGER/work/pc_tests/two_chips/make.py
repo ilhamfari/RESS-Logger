@@ -1,0 +1,137 @@
+"""Copy the real sources of both chips and write stand-ins for HAL and Arduino."""
+import os
+import shutil
+from pathlib import Path
+
+ROOT = str(Path(__file__).resolve().parents[3]) + '/'
+os.makedirs('stm', exist_ok=True)
+os.makedirs('esp', exist_ok=True)
+
+for f in ('Inc/esp_bridge.h', 'Inc/esp_watch.h', 'Inc/configurable_modbus.h', 'Inc/modbus_master.h',
+          'Inc/modbus_core.h', 'Inc/ress_snapshot.h', 'Inc/flash_queue.h', 'Inc/w25q16.h',
+          'Inc/settings_store.h', 'Inc/at24c256.h',
+          'Src/esp_bridge.c', 'Src/configurable_modbus.c', 'Src/settings_store.c',
+          'Src/flash_queue.c', 'Src/modbus_core.c'):
+    shutil.copy(ROOT + 'Core/' + f, 'stm/' + f.split('/')[1])
+for f in ('include/modbus_config.h', 'include/stm32_uart.h', 'src/modbus_config.cpp', 'src/stm32_uart.cpp'):
+    shutil.copy(ROOT + 'ESP32/' + f, 'esp/' + f.split('/')[1])
+
+stm = {
+    'main.h': '''#pragma once
+#include <stdint.h>
+#include <stddef.h>
+typedef int GPIO_TypeDef;
+typedef int SPI_HandleTypeDef;
+typedef int I2C_HandleTypeDef;
+typedef enum { HAL_OK, HAL_ERROR, HAL_BUSY, HAL_TIMEOUT } HAL_StatusTypeDef;
+typedef struct { struct { uint32_t BaudRate; } Init; uint32_t ErrorCode; } UART_HandleTypeDef;
+#define HAL_UART_ERROR_NONE 0
+#define USART2_IRQn 38
+#define FLASH_CS_GPIO_Port ((GPIO_TypeDef *)0)
+#define FLASH_CS_Pin 0
+#define __HAL_UART_CLEAR_OREFLAG(h) ((void)(h))
+static inline void HAL_NVIC_SetPriority(int a, int b, int c) { (void)a; (void)b; (void)c; }
+static inline void HAL_NVIC_EnableIRQ(int a) { (void)a; }
+uint32_t HAL_GetTick(void);
+void HAL_Delay(uint32_t ms);
+HAL_StatusTypeDef HAL_UART_Init(UART_HandleTypeDef *h);
+HAL_StatusTypeDef HAL_UART_Transmit(UART_HandleTypeDef *h, const uint8_t *d, uint16_t n, uint32_t t);
+HAL_StatusTypeDef HAL_UART_Receive_IT(UART_HandleTypeDef *h, uint8_t *d, uint16_t n);
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *h);
+''',
+    'spi.h': '#pragma once\n#include "main.h"\nextern SPI_HandleTypeDef hspi3;\n',
+    'i2c.h': '#pragma once\n#include "main.h"\nextern I2C_HandleTypeDef hi2c1;\n',
+    'iwdg.h': '#pragma once\nextern int hiwdg;\nstatic inline void HAL_IWDG_Refresh(int *h) { (void)h; }\n',
+    'health.h': '''#pragma once
+typedef enum { HC_EEPROM = 2, HC_FLASH = 3, HC_MB1 = 6 } HealthComp_t;
+void Health_Report(HealthComp_t c, int reason, const char *detail);
+''',
+    'ress_config.h': '#pragma once\n#define RESS_ESP_BAUD 460800UL\n#define RESS_RELAY_COUNT 2U\n',
+    'ress_util.h': '''#pragma once
+#include <stdio.h>
+#include <stdint.h>
+#define RESS_LOG(tag, ...) do { } while (0)
+static inline int RESS_FmtFixed(char *b, size_t n, float v, uint8_t d) { return snprintf(b, n, "%.*f", d, (double)v); }
+''',
+    'ds3231.h': '''#pragma once
+#include <stdint.h>
+typedef struct { uint16_t year; uint8_t month, date, hour, minute, second; } DS3231_Time_t;
+''',
+    'inverters.h': '''#pragma once
+#include <stddef.h>
+typedef struct { int x; } GoodWe_Data_t;
+typedef struct { int x; } Inverter_Data_t;
+#define GOODWE_FIELD_COUNT 41U
+static inline int GoodWe_FormatFields(char *b, size_t n, const GoodWe_Data_t *g) { (void)b; (void)n; (void)g; return -1; }
+''',
+    'power_meter.h': '#pragma once\ntypedef struct { int x; } PowerMeter_Data_t;\n',
+}
+for name, text in stm.items():
+    open('stm/' + name, 'w').write(text)
+
+esp = {
+    'Arduino.h': '''#pragma once
+#include <stdint.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include <ctype.h>
+#include <string>
+#define SERIAL_8N1 0
+uint32_t millis();
+void delay(uint32_t ms);
+static inline size_t strlcpy(char *d, const char *s, size_t n)
+{
+    size_t len = strlen(s);
+    if (n) { size_t c = len < n - 1 ? len : n - 1; memcpy(d, s, c); d[c] = 0; }
+    return len;
+}
+struct String : std::string {
+    using std::string::string;
+    String() = default;
+    String(const std::string &s) : std::string(s) {}
+    String(unsigned v) : std::string(std::to_string(v)) {}
+};
+struct FakeConsole {
+    void printf(const char *f, ...) {}
+    void println(const char *) {}
+    void println() {}
+};
+struct FakeLink {
+    void setRxBufferSize(size_t) {}
+    void begin(uint32_t, int, int, int) {}
+    int available();
+    int read();
+    size_t write(const uint8_t *d, size_t n);
+};
+extern FakeConsole Serial;
+extern FakeLink Serial1;
+''',
+    'Preferences.h': '#pragma once\nstruct Preferences { bool begin(const char *, bool) { return false; } void clear() {} void end() {} };\n',
+    'LittleFS.h': '''#pragma once
+#include <map>
+#include <string>
+#include <string.h>
+struct File {
+    std::string *data = nullptr; size_t pos = 0;
+    explicit operator bool() const { return data != nullptr; }
+    size_t read(uint8_t *out, size_t n) { size_t c = data->size() - pos; if (n < c) c = n; memcpy(out, data->data() + pos, c); pos += c; return c; }
+    size_t write(const uint8_t *in, size_t n) { data->append((const char *)in, n); return n; }
+    void close() {}
+};
+struct FakeFS {
+    std::map<std::string, std::string> files;
+    bool begin(bool) { return true; }
+    bool exists(const char *p) { return files.count(p) != 0; }
+    File open(const char *p, const char *mode) { File f; if (mode[0] == 'w') files[p].clear(); else if (!exists(p)) return f; f.data = &files[p]; return f; }
+    bool rename(const char *a, const char *b) { files[b] = files[a]; files.erase(a); return true; }
+};
+extern FakeFS LittleFS;
+''',
+    'inv_control.h': '#pragma once\n#include <stdint.h>\nstruct InverterControl { static void onStm32Result(uint8_t, bool, const char *, const char *) {} };\n',
+    'config.h': '#pragma once\n#define STM32_RX_PIN 18\n#define STM32_TX_PIN 17\n#define STM32_BAUD_RATE 460800\n',
+}
+for name, text in esp.items():
+    open('esp/' + name, 'w').write(text)
