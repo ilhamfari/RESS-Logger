@@ -14,10 +14,12 @@
 #include "ota_manager.h"
 #include "inv_control.h"
 #include "modbus_config.h"
+#include "io_config.h"
 #include "gateway_status.h"
 
 static SystemConfig g_cfg;
 static ModbusSystemConfig g_modbus_cfg;
+static IoSystemConfig g_io_cfg;
 static uint32_t s_last_led_tick = 0;
 static bool s_led_state = false;
 static bool s_resend_config = false;
@@ -109,6 +111,9 @@ void setup() {
     // 1. Load Configurations from Flash
     NVSConfigManager::loadConfig(g_cfg);
     NTPTimeManager::setTimezone(g_cfg.tz_minutes);
+    /* The inputs first: a table without Modbus devices is valid with them. */
+    IoConfigManager::load(g_io_cfg);
+    ModbusConfigManager::setInputsInUse(IoConfigManager::anyEnabled(g_io_cfg));
     ModbusConfigManager::load(g_modbus_cfg);
     /* Device 1 is owned by the Modbus table; mirror it into the legacy field. */
     g_cfg.goodwe_enabled = g_modbus_cfg.devices[0].enabled;
@@ -126,6 +131,7 @@ void setup() {
 
     // 2. Setup STM32 UART Bridge
     STM32UARTBridge::init();
+    STM32UARTBridge::setInputs(&g_io_cfg);
     STM32UARTBridge::setOnSnapshotReceived(onSnapshotReceived);
     STM32UARTBridge::setOnRelayAck(onRelayAck);
     STM32UARTBridge::setOnTimeRequest([]() { NTPTimeManager::syncToSTM32(); s_resend_config = true; });
@@ -168,7 +174,7 @@ void setup() {
     MQTTManager::setOnTelemetryDelivered(onTelemetryDelivered);
 
     // 7. Setup Web Server
-    WebServerManager::init(g_cfg, g_modbus_cfg);
+    WebServerManager::init(g_cfg, g_modbus_cfg, g_io_cfg);
     WebServerManager::setOnRelayToggle(onRelayCommand);
 
     GatewayStatus::init(g_cfg, g_modbus_cfg);

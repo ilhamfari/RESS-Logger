@@ -19,6 +19,7 @@
 static WebServer s_server(80);
 static SystemConfig *s_pcfg = nullptr;
 static ModbusSystemConfig *s_mcfg = nullptr;
+static IoSystemConfig *s_iocfg = nullptr;
 static WebRelayToggleCallback s_relay_cb = nullptr;
 static char s_ota_csrf[17] = {0};
 static bool s_ota_upload_allowed = false;
@@ -42,9 +43,10 @@ void WebServerManager::setOnRelayToggle(WebRelayToggleCallback cb) {
     s_relay_cb = cb;
 }
 
-void WebServerManager::init(SystemConfig &cfg, ModbusSystemConfig &modbusCfg) {
+void WebServerManager::init(SystemConfig &cfg, ModbusSystemConfig &modbusCfg, IoSystemConfig &ioCfg) {
     s_pcfg = &cfg;
     s_mcfg = &modbusCfg;
+    s_iocfg = &ioCfg;
     snprintf(s_ota_csrf, sizeof(s_ota_csrf), "%08lx%08lx",
              static_cast<unsigned long>(esp_random()),
              static_cast<unsigned long>(esp_random()));
@@ -66,6 +68,9 @@ void WebServerManager::init(SystemConfig &cfg, ModbusSystemConfig &modbusCfg) {
     s_server.on("/api/templates/file", HTTP_GET, handleApiTemplateFile);
     s_server.on("/api/templates/delete", HTTP_POST, handleDeleteTemplate);
     s_server.on("/api/modbus/test", HTTP_POST, handleModbusTest);
+    s_server.on("/api/io", HTTP_GET, handleApiIo);
+    s_server.on("/api/io", HTTP_POST, handleSaveIo);
+    s_server.on("/api/io/counter", HTTP_POST, handleIoCounter);
     s_server.on("/api/wifi-scan", HTTP_GET, handleWifiScan);
     s_server.on("/api/ntp-sync", HTTP_POST, handleNtpSync);
     s_server.on("/api/ota/upload", HTTP_POST, handleOtaUploadComplete, handleOtaUploadData);
@@ -171,6 +176,35 @@ void WebServerManager::handleRestart() {
 
 /* ---------- live status ---------- */
 
+static void setValue(JsonObject metric, const GenericPointTelemetry &point) {
+    switch (point.type) {
+    case GenericValueType::U32: metric["v"] = point.value.u32; break;
+    case GenericValueType::I32: metric["v"] = point.value.i32; break;
+    case GenericValueType::FLOAT: metric["v"] = point.value.real; break;
+    case GenericValueType::FIXED: metric["v"] = point.value.number; break;
+    default: metric["v"] = point.value.text; break;
+    }
+}
+
+/* Every input in use, with "v" only if the logger has a value for it. */
+static void addInputs(JsonArray out, const GenericTable &table) {
+    const GenericDeviceTelemetry &tele = table.devices[GENERIC_IO_SLOT];
+    for (uint8_t ch = 0; ch < IO_COUNT; ++ch) {
+        const IoChannelConfig &c = s_iocfg->channel[ch];
+        if (c.mode == IO_MODE_OFF) continue;
+        JsonObject item = out.add<JsonObject>();
+        item["c"] = ch;
+        item["k"] = c.key;
+        item["n"] = c.label;
+        item["u"] = c.unit;
+        for (uint8_t i = 0; i < tele.point_count; ++i) {
+            const GenericPointTelemetry &point = table.points[tele.first_point + i];
+            if (point.valid && point.type != GenericValueType::NONE && strcmp(point.key, c.key) == 0)
+                setValue(item, point);
+        }
+    }
+}
+
 void WebServerManager::handleApiStatus() {
     const TelemetrySnapshot &snap = STM32UARTBridge::getLatestSnapshot();
     const RelayState &relays = STM32UARTBridge::getLatestRelay();
@@ -201,9 +235,11 @@ void WebServerManager::handleApiStatus() {
     rel["r1"] = relays.r1;
     rel["r2"] = relays.r2;
 
+    const GenericTable &table = live ? *live : snap.modbus;
+    addInputs(doc["io"].to<JsonArray>(), table);
+
     JsonArray modbus = doc["modbus"].to<JsonArray>();
     for (uint8_t slot = 0; slot < MODBUS_DEVICE_SLOTS; ++slot) {
-        const GenericTable &table = live ? *live : snap.modbus;
         const GenericDeviceTelemetry &tele = table.devices[slot];
         const ModbusDeviceConfig &cfg = s_mcfg->devices[slot];
         JsonObject item = modbus.add<JsonObject>();
@@ -217,12 +253,7 @@ void WebServerManager::handleApiStatus() {
             if (!point.valid || point.type == GenericValueType::NONE) continue;
             JsonObject metric = metrics.add<JsonObject>();
             metric["k"] = point.key;
-            switch (point.type) {
-            case GenericValueType::U32: metric["v"] = point.value.u32; break;
-            case GenericValueType::I32: metric["v"] = point.value.i32; break;
-            case GenericValueType::FLOAT: metric["v"] = point.value.real; break;
-            default: metric["v"] = point.value.text; break;
-            }
+            setValue(metric, point);
         }
     }
     sendJson(doc);
@@ -594,6 +625,110 @@ void WebServerManager::handleSaveModbus() {
         return;
     }
     s_server.send(200, "text/plain", "Saved and applied");
+}
+
+/* ---------- board inputs ----------
+ * {"ch":[{mode,invert,dec,key,label,unit,low,high,param} x 6]}: AI1..AI4, DI1, DI2. */
+void WebServerManager::handleApiIo() {
+    JsonDocument doc;
+    JsonArray list = doc["ch"].to<JsonArray>();
+    for (const IoChannelConfig &c : s_iocfg->channel) {
+        JsonObject o = list.add<JsonObject>();
+        o["mode"] = c.mode;
+        o["invert"] = c.invert;
+        o["dec"] = c.decimals;
+        o["key"] = c.key;
+        o["label"] = c.label;
+        o["unit"] = c.unit;
+        o["low"] = c.low;
+        o["high"] = c.high;
+        o["param"] = c.param;
+    }
+    sendJson(doc);
+}
+
+static bool readChannel(JsonObjectConst o, IoChannelConfig &c) {
+    long mode, invert, decimals;
+    if (!readInt(o["mode"], 0, 2, mode) || !readInt(o["invert"], 0, 1, invert) ||
+        !readInt(o["dec"], 0, 6, decimals) || !o["low"].is<float>() || !o["high"].is<float>() ||
+        !o["param"].is<float>()) {
+        return false;
+    }
+    memset(&c, 0, sizeof(c));
+    c.mode = static_cast<uint8_t>(mode);
+    c.invert = static_cast<uint8_t>(invert);
+    c.decimals = static_cast<uint8_t>(decimals);
+    strlcpy(c.key, o["key"] | "", sizeof(c.key));
+    strlcpy(c.label, o["label"] | "", sizeof(c.label));
+    strlcpy(c.unit, o["unit"] | "", sizeof(c.unit));
+    c.low = o["low"].as<float>();
+    c.high = o["high"].as<float>();
+    c.param = o["param"].as<float>();
+    return true;
+}
+
+void WebServerManager::handleSaveIo() {
+    const String body = s_server.arg("plain");
+    JsonDocument doc;
+    if (body.length() == 0 || body.length() > 4096 || deserializeJson(doc, body)) {
+        s_server.send(400, "text/plain", "Invalid input setup");
+        return;
+    }
+    JsonArrayConst list = doc["ch"];
+    static IoSystemConfig candidate;
+    bool ok = list.size() == IO_COUNT;
+    for (uint8_t i = 0; ok && i < IO_COUNT; ++i) {
+        ok = readChannel(list[i].as<JsonObjectConst>(), candidate.channel[i]);
+    }
+    if (!ok) {
+        s_server.send(400, "text/plain", "A field is empty or not a number");
+        return;
+    }
+    String reason;
+    if (!IoConfigManager::validate(candidate, reason)) {
+        s_server.send(400, "text/plain", "Rejected: " + reason);
+        return;
+    }
+    /* The Modbus table must still be valid with these inputs. */
+    ModbusConfigManager::setInputsInUse(IoConfigManager::anyEnabled(candidate));
+    if (!ModbusConfigManager::validate(*s_mcfg, reason)) {
+        ModbusConfigManager::setInputsInUse(IoConfigManager::anyEnabled(*s_iocfg));
+        s_server.send(400, "text/plain", "Rejected: " + reason);
+        return;
+    }
+    if (!IoConfigManager::save(candidate)) {
+        ModbusConfigManager::setInputsInUse(IoConfigManager::anyEnabled(*s_iocfg));
+        s_server.send(500, "text/plain", "Could not store the input setup");
+        return;
+    }
+    *s_iocfg = candidate;
+    /* A new revision, so the STM32 takes the setup even if this transfer fails. */
+    if (!ModbusConfigManager::save(*s_mcfg)) {
+        s_server.send(500, "text/plain", "Could not store configuration");
+        return;
+    }
+    if (!STM32UARTBridge::sendModbusConfig(*s_mcfg)) {
+        s_server.send(503, "text/plain", "Saved on the gateway, but the STM32 did not acknowledge. Is its firmware up to date?");
+        return;
+    }
+    s_server.send(200, "application/json", "{\"rev\":" + String(s_mcfg->revision) + "}");
+}
+
+void WebServerManager::handleIoCounter() {
+    const long channel = s_server.arg("ch").toInt();
+    const String text = s_server.arg("value");
+    char *end = nullptr;
+    const double total = strtod(text.c_str(), &end);
+    if (channel < IO_AI_COUNT || channel >= IO_COUNT || s_iocfg->channel[channel].mode != IO_MODE_COUNTER ||
+        text.length() == 0 || *end != '\0' || !(total >= 0.0 && total < 1.0e13)) {
+        s_server.send(400, "text/plain", "Enter a number of 0 or more for a saved counter input");
+        return;
+    }
+    if (!STM32UARTBridge::setCounter(static_cast<uint8_t>(channel), total)) {
+        s_server.send(502, "text/plain", "The logger did not accept the value");
+        return;
+    }
+    s_server.send(200, "text/plain", "Counter set");
 }
 
 /* Sends one read request to the STM32 and returns the raw response. */

@@ -11,6 +11,10 @@ const devices = [JSON.parse(JSON.stringify(data.goodwe)), JSON.parse(JSON.string
 while (devices.length < 16) devices.push(empty());
 const store = new Map();
 let nextPosted = 0;
+const channel = (i) => ({ mode: 0, invert: 0, dec: i < 4 ? 2 : 0, key: (i < 4 ? "ai" : "di") + (i < 4 ? i + 1 : i - 3), label: "Input " + (i + 1), unit: "", low: 0, high: i < 4 ? 10 : 0, param: i < 4 ? 250 : 1 });
+let inputs = { ch: [0, 1, 2, 3, 4, 5].map(channel) };
+let counterSet = null;
+const inputStatus = () => inputs.ch.map((c, i) => ({ c: i, k: c.key, n: c.label, u: c.unit, v: 1.5, on: c.mode })).filter((x) => x.on);
 
 const server = http.createServer((req, res) => {
   let body = "";
@@ -20,7 +24,10 @@ const server = http.createServer((req, res) => {
     const send = (obj, code = 200) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(obj)); };
     if (url.pathname === "/") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }); return res.end(page); }
     if (url.pathname === "/api/config") return send({ board_id: "TEST", ip: "1", rssi: -50, mode: "m", tz: 420, fw: "t", csrf: "x" });
-    if (url.pathname === "/api/status") return send({ sys: { live: false, stm_age: 1, seq: 0, epoch: 0, rssi: -50, wifi_ssid: "w", ntp: "-" }, relays: {}, modbus: devices.map((d) => ({ name: d.name, key: d.key, enabled: !!d.en, online: false, metrics: [] })) });
+    if (url.pathname === "/api/status") return send({ sys: { live: false, stm_age: 1, seq: 0, epoch: 0, rssi: -50, wifi_ssid: "w", ntp: "-" }, relays: {}, io: inputStatus(), modbus: devices.map((d) => ({ name: d.name, key: d.key, enabled: !!d.en, online: false, metrics: [] })) });
+    if (url.pathname === "/api/io" && req.method === "GET") return send(inputs);
+    if (url.pathname === "/api/io") { inputs = JSON.parse(body); return send({ rev: 7 }); }
+    if (url.pathname === "/api/io/counter") { counterSet = Object.fromEntries(new URLSearchParams(body)); return send({}); }
     if (url.pathname === "/api/modbus") return send({ rev: 1, max: 64, total: 256, types: data.types, calc: data.calc, devices });
     if (url.pathname === "/api/modbus/template") return send(data[url.searchParams.get("name")]);
     if (url.pathname === "/api/templates" && req.method === "GET") return send({ max: 16, list: [...store].map(([id, t]) => ({ id, name: JSON.parse(t).name })) });
@@ -137,6 +144,29 @@ async function until(what, fn) {
     assert.strictEqual(store.size, 0);
     assert.strictEqual(await shown("#tpldel"), false);
     assert.strictEqual(await js("M.devices[1].pts.length"), data.goodwe.pts.length);
+
+    // board inputs: switch two on with the real controls, save, set a counter
+    const set = (i, f, value) => js(`(function(){var e=document.querySelector('[data-io="${i}"][data-f="${f}"]');e.value="${value}";e.dispatchEvent(new Event("input",{bubbles:true}));})()`);
+    await set(0, "mode", 2);
+    await set(0, "key", "pressure");
+    await set(0, "unit", "bar");
+    await set(0, "high", 16);
+    await set(4, "mode", 2);
+    await set(4, "param", 1000);
+    await click("[data-iosave]");
+    await until("save inputs", () => js(`document.getElementById("iomsg").textContent==="Saved and applied"`));
+    assert.strictEqual(inputs.ch[0].mode, 2);
+    assert.strictEqual(inputs.ch[0].high, 16);
+    assert.strictEqual(inputs.ch[4].param, 1000);
+    assert.strictEqual(await js("M.rev"), 7);
+    await until("live input value", () => js(`document.querySelector('[data-iov="0"]').textContent==="1.5 bar"`));
+    await js(`document.getElementById("set4").value="12.5"`);
+    await click('[data-ioset="4"]');
+    await until("counter", () => counterSet !== null);
+    assert.deepStrictEqual(counterSet, { ch: "4", value: "12.5" });
+    await js(`document.querySelector('[data-iosave]').scrollIntoView({block:"end"})`);
+    const card = await cdp("Page.captureScreenshot", { format: "png" });
+    fs.writeFileSync(path.join(process.cwd(), "inputs.png"), Buffer.from(card.data, "base64"));
     assert.deepStrictEqual(errors, []);
     console.log("browser checks ok");
   } finally {

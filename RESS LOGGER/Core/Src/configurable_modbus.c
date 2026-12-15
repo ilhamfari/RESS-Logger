@@ -433,6 +433,10 @@ void CM_Init(void)
              (unsigned)CM_MAX_DEVICES, (unsigned)CM_MAX_POINTS);
 }
 
+static bool s_allow_no_devices;
+
+void CM_AllowNoDevices(bool allow) { s_allow_no_devices = allow; }
+
 bool CM_StageBegin(uint32_t revision)
 {
     memset(&s_staging, 0, sizeof(s_staging));
@@ -524,7 +528,7 @@ bool CM_StageCommit(uint32_t revision, char *reason, uint16_t reason_size)
         if (!ValidateDevice(d, &s_staging.points[d->first_point], reason, reason_size)) return false;
         if (d->enabled) enabled++;
     }
-    if (enabled == 0U) { SetReason(reason, reason_size, "enable at least one device"); return false; }
+    if (enabled == 0U && !s_allow_no_devices) { SetReason(reason, reason_size, "enable at least one device"); return false; }
     for (uint8_t a = 0U; a < CM_MAX_DEVICES; a++)
     {
         for (uint8_t b = (uint8_t)(a + 1U); b < CM_MAX_DEVICES; b++)

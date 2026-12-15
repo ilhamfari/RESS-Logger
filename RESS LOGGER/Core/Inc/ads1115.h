@@ -4,8 +4,8 @@
   *
   * Single chip on the shared I2C1 bus (SCL=PB6, SDA=PB7), ADDR pin tied to
   * GND -> address 0x48. ALERT/RDY -> PE0 (EXTI0).
-  *   - AIN0, AIN1 : 0-10V inputs, through LM324 divider network
-  *   - AIN2, AIN3 : 4-20mA inputs, sensed across 150R shunt resistors
+  *   - AIN0..AIN3 : field inputs behind a 175k/75k divider and a TLV9004
+  *     buffer. 0-10 V directly; 4-20 mA needs a shunt fitted outside the board.
   *
   * This file only knows about the chip itself (registers, config bits,
   * raw <-> millivolt conversion). Board-specific channel meaning and

@@ -18,6 +18,9 @@ unsigned stm_points(void);
 uint32_t stm_revision(void);
 void stm_eeprom_roundtrip(void);
 unsigned stm_record(uint32_t seq);
+void stm_run(void);
+unsigned stm_inputs(void);
+void stm_inputs_roundtrip(void);
 }
 
 FakeConsole Serial;
@@ -175,6 +178,121 @@ static size_t PayloadBytes(const TelemetrySnapshot &snap)
     return measureJson(doc);
 }
 
+/* What mqtt_client sends for one value. */
+static std::string Json(const GenericPointTelemetry &p)
+{
+    JsonDocument doc;
+    switch (p.type) {
+    case GenericValueType::U32: doc["v"] = p.value.u32; break;
+    case GenericValueType::FLOAT: doc["v"] = p.value.real; break;
+    case GenericValueType::FIXED: doc["v"] = p.value.number; break;
+    default: return "?";
+    }
+    std::string out;
+    serializeJson(doc, out);
+    return out;
+}
+
+static const GenericPointTelemetry *Find(const GenericTable &t, const char *key)
+{
+    const GenericDeviceTelemetry &d = t.devices[GENERIC_IO_SLOT];
+    CHECK(d.enabled && d.online && strcmp(d.device_key, "io") == 0);
+    for (int i = 0; i < d.point_count; i++)
+        if (strcmp(t.points[d.first_point + i].key, key) == 0) return &t.points[d.first_point + i];
+    return nullptr;
+}
+
+static void CheckInputs(const GenericTable &t)
+{
+    CHECK(t.devices[GENERIC_IO_SLOT].point_count == 4);    /* the broken loop sends nothing */
+    CHECK(Json(*Find(t, "tank")) == "{\"v\":50}");
+    CHECK(Find(t, "press")->value.real > 7.99f && Find(t, "press")->value.real < 8.01f);
+    CHECK(Find(t, "broken") == nullptr);                /* 0 V on a 4-20 mA input */
+    CHECK(Json(*Find(t, "water")) == "{\"v\":4000000.125}");
+    CHECK(Json(*Find(t, "door")) == "{\"v\":0}");
+}
+
+static void Inputs(ModbusSystemConfig &cfg)
+{
+    static IoSystemConfig io;
+    IoConfigManager::resetDefaults(io);
+    String reason;
+    CHECK(!IoConfigManager::anyEnabled(io) && IoConfigManager::validate(io, reason));
+    auto set = [&](int ch, uint8_t mode, const char *key, float high, float param, uint8_t dec) {
+        IoChannelConfig &c = io.channel[ch];
+        c.mode = mode; strlcpy(c.key, key, sizeof(c.key)); c.high = high; c.param = param; c.decimals = dec;
+    };
+    set(0, IO_MODE_VOLTAGE, "tank", 100, 250, 1);
+    set(1, IO_MODE_CURRENT, "press", 16, 250, 2);
+    set(2, IO_MODE_CURRENT, "broken", 16, 250, 2);
+    set(4, IO_MODE_COUNTER, "water", 0, 1000, 3);
+    set(5, IO_MODE_STATE, "door", 0, 1, 0);
+    CHECK(IoConfigManager::validate(io, reason) && IoConfigManager::save(io));
+    static IoSystemConfig again;
+    IoConfigManager::load(again);
+    CHECK(memcmp(&again, &io, sizeof(io)) == 0);
+    STM32UARTBridge::setInputs(&io);
+
+    /* with the 16 devices and 256 points */
+    cfg.revision++;
+    CHECK(STM32UARTBridge::sendModbusConfig(cfg));
+    CHECK(stm_devices() == 16 && stm_points() == 256);
+    stm_run();
+    CHECK(stm_inputs() == 5);
+    CHECK(STM32UARTBridge::setCounter(4, 4000000.125));
+    CHECK(!STM32UARTBridge::setCounter(5, 1.0));
+    stm_inputs_roundtrip();
+    stm_run();
+
+    s_got_count = 0;
+    CHECK(stm_record(2000) == 256 + 4);
+    STM32UARTBridge::process();
+    CHECK(s_got_count == 1 && s_got.modbus.point_count == 256 + 5 - 1);
+}
+
+/* A logger without any Modbus device: the inputs alone. */
+static void InputsOnly(ModbusSystemConfig &cfg)
+{
+    static ModbusSystemConfig none;
+    ModbusConfigManager::resetDefaults(none);
+    for (int i = 0; i < MODBUS_DEVICE_SLOTS; i++) none.devices[i].enabled = false;
+    none.revision = cfg.revision + 1;
+    String reason;
+    CHECK(!ModbusConfigManager::validate(none, reason));
+    ModbusConfigManager::setInputsInUse(true);
+    CHECK(ModbusConfigManager::validate(none, reason));
+    CHECK(STM32UARTBridge::sendModbusConfig(none));
+    CHECK(stm_devices() == 0 && stm_revision() == none.revision);
+    stm_eeprom_roundtrip();
+    stm_run();
+
+    s_got_count = 0;
+    CHECK(stm_record(2001) == 4);
+    STM32UARTBridge::process();
+    CHECK(s_got_count == 1 && s_got.config_revision == none.revision);
+    CHECK(s_got.modbus.devices[GENERIC_IO_SLOT].point_count == 4);
+
+    STM32UARTBridge::requestLive();
+    pump();
+    STM32UARTBridge::process();
+    CHECK(STM32UARTBridge::getLiveDevices() != nullptr);
+    CheckInputs(*STM32UARTBridge::getLiveDevices());
+
+    /* "io" is taken while the inputs are in use */
+    static ModbusSystemConfig taken;
+    taken = cfg;
+    strlcpy(taken.devices[0].device_key, "io", sizeof(taken.devices[0].device_key));
+    CHECK(!ModbusConfigManager::validate(taken, reason));
+    ModbusConfigManager::setInputsInUse(false);
+    CHECK(ModbusConfigManager::validate(taken, reason));
+
+    /* everything off: the STM32 refuses an empty setup */
+    STM32UARTBridge::setInputs(nullptr);
+    none.revision++;
+    CHECK(!STM32UARTBridge::sendModbusConfig(none));
+    printf("board inputs ok: with 16 devices, alone, and in MQTT form\n");
+}
+
 int main()
 {
     Migration();
@@ -234,5 +352,10 @@ int main()
     CHECK(live != nullptr);
     CheckRecord(cfg, *live);
     printf("live view ok\n");
+
+    delay(3000);
+    Inputs(cfg);
+    delay(3000);
+    InputsOnly(cfg);
     return 0;
 }

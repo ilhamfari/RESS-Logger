@@ -382,6 +382,10 @@ bool ModbusConfigManager::applyTemplate(ModbusDeviceDraft &draft, const String &
     return true;
 }
 
+static bool s_inputs_in_use = false;
+
+void ModbusConfigManager::setInputsInUse(bool inUse) { s_inputs_in_use = inUse; }
+
 bool ModbusConfigManager::validate(const ModbusSystemConfig &cfg, String &reason) {
     uint8_t enabledDevices=0;
     for (uint8_t s=0;s<MODBUS_DEVICE_SLOTS;s++) {
@@ -391,6 +395,7 @@ bool ModbusConfigManager::validate(const ModbusSystemConfig &cfg, String &reason
         const ModbusPointConfig *points = &cfg.points[d.first_point];
         enabledDevices++;
         if (!keyValid(d.device_key)) { reason="invalid device key in slot "+String(s+1); return false; }
+        if (s_inputs_in_use && strcmp(d.device_key,"io")==0) { reason="the device key \"io\" is used by the board inputs"; return false; }
         if (d.slave_id<1||d.slave_id>247) { reason="slave ID must be 1..247"; return false; }
         if (d.channel>2) { reason="RS485 channel must be 1..3"; return false; }
         if (d.baud_rate<1200||d.baud_rate>115200||d.serial_format>2) { reason="invalid serial settings"; return false; }
@@ -434,7 +439,7 @@ bool ModbusConfigManager::validate(const ModbusSystemConfig &cfg, String &reason
         }
         if(enabledPoints==0){reason="enabled device has no enabled points";return false;}
     }
-    if(enabledDevices<1){reason="enable at least one device";return false;}
+    if(enabledDevices<1&&!s_inputs_in_use){reason="enable at least one device or board input";return false;}
     for(uint8_t x=0;x<MODBUS_DEVICE_SLOTS;x++) for(uint8_t y=x+1;y<MODBUS_DEVICE_SLOTS;y++) {
         if(cfg.devices[x].enabled&&cfg.devices[y].enabled&&strcmp(cfg.devices[x].device_key,cfg.devices[y].device_key)==0){reason="device keys must be unique";return false;}
     }

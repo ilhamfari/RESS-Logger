@@ -1,0 +1,212 @@
+# RESS Logger: Product Requirements
+
+15 December 2026
+
+RESS Logger is a data acquisition unit, data logger and IoT gateway, used for Indomaker.
+
+## 1. Overview
+
+It reads power meters, inverters and board inputs, keeps the records on the device and sends them by MQTT. Phases 1 and 2 and the recording system are tested on the board. Phase 3 is written but not tested on the board. Phases 4 to 7 are not started.
+
+The product must:
+
+- Read Modbus RTU devices on 3 RS485 ports, set up from a web page with reusable device templates.
+- Keep recording when the ESP32, Wi-Fi or server is down.
+- Store records in flash memory and as CSV files on an SD card.
+- Send readings by MQTT and accept relay and inverter commands.
+
+People use it in three ways: the web page for setup, the USB console for service, and MQTT for data and control.
+
+## 2. Hardware (HW v2)
+
+The board has two processors: an STM32F407VGT6 for measurement and storage, and an ESP32-S3-WROOM-2 for the network. Source: schematic "REES Control Only 2", rev 1.0, plus three sheets from "sch_rees_pd_2" (LoRa, EC200, EEPROM).
+
+| Block | On the drawing | Used by firmware |
+| --- | --- | --- |
+| Power | 24 VDC input, buck to 12 V, linear 5 V and 3.3 V | Yes |
+| RS485 | 3 isolated channels (RS485-1, -2, -3) | Yes |
+| STM32 to ESP32 | UART (PA2, PA3) and ESP32 reset (PC3) | Yes |
+| Flash | W25Q128, 16 MB | Yes |
+| EEPROM | 24C256, 32 KB | Yes |
+| Clock | DS3231 with backup battery BT1 | Yes |
+| SD card | SPI, chip select PA4 | Yes |
+| Relays | 2 outputs (PA7, PC0), terminals J19 and J20 | Yes |
+| Digital inputs | 2 isolated (PA5, PA6), active low | Yes, not tested |
+| Analog inputs | 4 channels on ADS1115, divider x0.3, no shunt | Yes, not tested |
+| Ethernet | W5500 on the STM32 | Chip detection only |
+| LTE | EC200EU on a 7-pin header, ESP32 side | No |
+| LoRa | RFM95W-915, ESP32 side | No |
+| CAN | MCP2515 and SN65HVD230, ESP32 side | No |
+| TFT | SPI connectors for both processors | No |
+| USB and SWD | Micro-B console and programming header | Yes |
+
+The OLED display of the old design is not used any more.
+
+## 3. System architecture
+
+If the ESP32, Wi-Fi or server is down, the STM32 keeps recording and the waiting records are sent later, oldest first.
+
+```mermaid
+flowchart LR
+    R["RS485 devices<br/>3 ports, up to 16"] -->|Modbus RTU| S
+    I["Board inputs<br/>4 analog, 2 digital"] --> S
+    S["STM32F407<br/>reads, keeps time,<br/>records, relays"] <-->|UART| E["ESP32-S3<br/>Wi-Fi, web page,<br/>NTP, OTA, MQTT"]
+    S <--> F["Flash queue"]
+    F --> D["SD card CSV"]
+    E <--> B["MQTT broker"]
+```
+
+- The two processors talk over UART at 460800 baud, in frames `$payload*XX`.
+- MQTT uses payload contract version 3 with QoS 1, on topics `ress/{BoardID}/telemetry`, `/status`, `/cmd` and `/cmd/ack`.
+- The ESP32 keeps the Modbus setup, input setup and device templates. The STM32 keeps its own copy of the setup in EEPROM.
+
+## 4. Requirements
+
+Every requirement is a must unless it is marked (should) or (could). These priorities and the acceptance tests are proposals. "Built" means the code exists; section 6 shows what is checked on the board.
+
+### Data acquisition
+
+| ID | Requirement | Accepted when | Build |
+| --- | --- | --- | --- |
+| A1 | Read Modbus RTU on 3 RS485 ports, each with its own baud rate and format | A real device is read on each port | Built |
+| A2 | Up to 16 devices and 256 values, at most 64 per device | A full setup loads and logs correctly | Built |
+| A3 | Convert integer, float, bit and text data with scale, offset and calculations | Values match the device display | Built |
+| A4 | Set up devices on the web page, with templates that can be downloaded and uploaded | A new device is logged with no new firmware | Built |
+| A5 | Read 4 analog inputs as 0-10 V | Matches a multimeter at 0, 5 and 10 V | Built |
+| A6 | Read analog inputs as 4-20 mA with an external shunt (should) | Correct value; error when the wire is removed | Built |
+| A7 | Read 2 digital inputs as on/off or pulse counter, up to 25 pulses per second | Total is correct and stays after power off | Built |
+| A8 | Read the 3 RS485 ports at the same time (should) | A slow port does not delay the others | Not built |
+| A9 | Read CAN devices (could) | To be defined | Not built |
+| A10 | Read Modbus TCP devices over Ethernet (should) | A TCP device is read and logged | Not built |
+
+### Data logger
+
+| ID | Requirement | Accepted when | Build |
+| --- | --- | --- | --- |
+| L1 | Record every 1 to 60 minutes, stamped at second 00 | Times fall on the interval | Built |
+| L2 | Keep recording without the ESP32 or network, using the battery clock | Time and records are correct after a restart with no network | Built |
+| L3 | Keep records in flash until sent, safe against power cuts | No record is lost when power is cut | Built |
+| L4 | Write one CSV file per device per day, with the time zone in the header | Files open and show the correct local time | Built |
+| L5 | Copy stored records to a newly inserted SD card without stopping logging (should) | All records in flash appear on the card | Built |
+
+### IoT gateway
+
+| ID | Requirement | Accepted when | Build |
+| --- | --- | --- | --- |
+| G1 | Send records by MQTT, oldest first, until confirmed; leave out invalid values | The server gets every record after an outage | Built |
+| G2 | Switch 2 relays from web page, MQTT and USB; restore them after restart | The relay changes and the server gets a reply | Built |
+| G3 | Turn the GoodWe inverter off, on and restart from MQTT | The inverter changes state and a reply is sent | Built |
+| G4 | Up to 10 commands per board, relays and Modbus writes (should) | 10 commands can be set up and run | Not built |
+| G5 | Selectable link: Wi-Fi, LTE, LoRa, pairs with failover, or Ethernet (should) | Data still arrives when the first link is off | Partly (Wi-Fi only) |
+
+### Setup, display and maintenance
+
+| ID | Requirement | Accepted when | Build |
+| --- | --- | --- | --- |
+| M1 | Web page for devices, network, time zone and system settings | Settings are kept after restart | Built |
+| M2 | Update ESP32 firmware by web upload or MQTT command (should) | Update works; the remote path refuses an older version | Built |
+| M3 | Restart the ESP32 automatically when it stops answering | Gateway recovers with no manual action | Built |
+| M4 | Report errors as codes on the USB console | A removed part shows its code | Built |
+| M5 | Show status and errors on a TFT display (should) | To be defined with the display model | Not built |
+| M6 | Protect the web page with a login (could) | Settings cannot be changed without a password | Not built |
+
+### Rules that always apply
+
+- The MQTT message format does not change.
+- Empty values are never sent; an invalid value is left out.
+- Stored records and MQTT times are UTC. CSV files and screens show local time (default GMT+7).
+- Nothing is recorded until the clock has a valid time.
+- A firmware update keeps the user's setup.
+- The design fits the memory of the STM32, ESP32, EEPROM and flash, and the web page stays light.
+
+## 5. Phase plan
+
+No dates are set for the remaining phases.
+
+| Phase | Content | State | Needs |
+| --- | --- | --- | --- |
+| 1 | Board support: pin map, shared SPI bus, 2 relays, error codes | Tested on board | |
+| 2 | Modbus on 3 RS485 ports, data type conversion | Tested on board; real meter on port 2 only | |
+| Added after 2 | Recording, ESP32 watchdog, 16 devices, templates, time zone | Partly tested | See sections 6 and 7 |
+| 3 | Board inputs: 4 analog (0-10 V, 4-20 mA), 2 digital (on/off, counter) | Built, not tested | Board test, shunt |
+| 4 | TFT display: status and errors on the ESP32 | Not started | Display model |
+| 5 | 4G/LTE (EC200), switching to and from Wi-Fi | Not started | SIM card, APN |
+| 6 | LoRa and CAN | Not started | What each one talks to |
+| 7 | Ethernet, Modbus TCP, MQTT on the STM32, full test, OTA test | Not started | Test network |
+
+Not in any phase yet: up to 10 commands (G4), reading the RS485 ports at the same time (A8), error codes over MQTT, and web page login (M6).
+
+## 6. Checked so far
+
+| What was checked on the board | Result seen | Date |
+| --- | --- | --- |
+| Template download, upload, load and delete | Reported to work correctly | 14 Dec |
+| Recording by the STM32, one CSV row per device, flash queue, `SDCOPY ALL` | Reported to work | 13 Dec |
+| ESP32 watchdog and error status | Reported to work | 13 Dec |
+| Boot check of clock, EEPROM, flash, SD, ADS1115, Ethernet chip | No active errors. This shows the chips answer, not that they measure or communicate | 13 Dec |
+| Real power meter on RS485-2 | Read after swapping the TX and RX wires | 12 Dec |
+| Relays from the web page | Relay triggers | 12 Dec |
+| Modbus self-test (`MBTEST`) | Pass | 12 Dec |
+
+**PC tests** (no board) passed on 14 December: clock and time zone, inputs, flash queue with power cuts, STM32 to ESP32 transfer, and the web page. A PC test does not count as a board check.
+
+## 7. Not checked: left for tomorrow
+
+None of these has a board result yet. Flash both boards together first, because an old STM32 does not accept an input setup.
+
+### Phase 3 inputs
+
+- [ ] Both digital inputs read "not active" with nothing connected, then "active" with a signal
+- [ ] AI1 to AI4 match a multimeter at 0 V, about 5 V and about 10 V (`IO` on the console)
+- [ ] Pulse counter: send a known number of pulses, then check the total after power off, with and without BT1
+- [ ] Input records appear on the SD card, in MQTT and on the dashboard
+
+### Earlier features
+
+- [ ] RS485-1 and RS485-3 read a real device (check TX and RX wiring)
+- [ ] A setup with many devices, up to 16, saves, survives a restart and records
+- [ ] With the ESP32 off, recording continues with correct time
+- [ ] A changed time zone shows in the CSV, console and web page
+
+### Network and commands
+
+- [ ] After a Wi-Fi or server outage, every waiting record reaches the server in order
+- [ ] Relay commands from MQTT get a reply, and the state returns after restart
+- [ ] Inverter off, on and restart from MQTT, with the GoodWe connected
+- [ ] ESP32 firmware update by web upload and by the `fwupdate` command
+
+### Needs something else first
+
+- [ ] 4-20 mA reading and broken-wire error: fit the shunt first (250 ohm, 0.1 %, from the input terminal to GND)
+- [ ] Power cut during recording on the real board: passed on PC only
+- [ ] 7-day run with no manual reset: the earlier overnight ESP32 stop has no proven cause
+
+## 8. Known issues, risks and open questions
+
+### Hardware
+
+| Issue | State | Action |
+| --- | --- | --- |
+| RS485 module TX and RX are crossed | Confirmed on port 2 | Check ports 1 and 3; fix all three in the next PCB |
+| The OLED is not used any more, but its old code still drives ESP32 GPIO8 and GPIO9, which the schematic gives to LoRa (DIO0, NSS) | Found by comparing code and drawing | Remove the OLED code before phase 6 |
+| No shunt on the analog inputs | By design of this board | Fit an external resistor for 4-20 mA |
+| ESP32 EN has no pull-up; BOOT0 can float | From the drawing, not confirmed | Check on the board |
+| The "3.3 V" rail calculates to 3.5 V | From the drawing, not measured | Measure it |
+| Regulators may run hot with LTE | From the drawing | Check in phase 5 |
+| RS485 direction pins are not driven | Firmware expects auto-direction modules | Confirm the module type |
+
+### Product
+
+- The web page has no login, MQTT is not encrypted and default passwords are in the firmware. Fix before field installation.
+- A broken 0-10 V wire reads about 0 V and cannot be detected.
+- Pulses are lost while the logger is off or restarting.
+- The firmware version is still 0.1.0; raise it before an OTA release.
+
+### Open questions
+
+1. What does Indomaker need, and by when?
+2. Who in the team owns each phase?
+3. What accuracy do the analog inputs need?
+4. Which TFT display, SIM card and APN will be used?
+5. What do LoRa and CAN connect to?
+6. Should error codes go over MQTT? This adds a new key to the message.

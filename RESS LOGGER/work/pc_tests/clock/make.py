@@ -6,7 +6,8 @@ ROOT = str(Path(__file__).resolve().parents[3] / 'Core') + '/'
 FILES = ('Inc/ress_app.h', 'Inc/ds3231.h', 'Inc/datalogger.h', 'Inc/esp_bridge.h', 'Inc/esp_watch.h',
          'Inc/flash_queue.h', 'Inc/w25q16.h', 'Inc/settings_store.h', 'Inc/at24c256.h',
          'Inc/configurable_modbus.h', 'Inc/modbus_master.h', 'Inc/modbus_core.h', 'Inc/ress_snapshot.h',
-         'Inc/ress_config.h', 'Src/ress_app.c', 'Src/ds3231.c', 'Src/datalogger.c', 'Src/esp_bridge.c',
+         'Inc/ress_config.h', 'Inc/ress_sensors.h', 'Inc/ads1115.h', 'Src/ress_sensors.c', 'Src/ads1115.c',
+         'Src/ress_app.c', 'Src/ds3231.c', 'Src/datalogger.c', 'Src/esp_bridge.c',
          'Src/flash_queue.c', 'Src/settings_store.c', 'Src/configurable_modbus.c', 'Src/modbus_core.c')
 for f in FILES:
     shutil.copy(ROOT + f, f.split('/')[1])
@@ -38,6 +39,22 @@ HAL_StatusTypeDef HAL_UART_Init(UART_HandleTypeDef *h);
 HAL_StatusTypeDef HAL_UART_Transmit(UART_HandleTypeDef *h, const uint8_t *d, uint16_t n, uint32_t t);
 HAL_StatusTypeDef HAL_UART_Receive_IT(UART_HandleTypeDef *h, uint8_t *d, uint16_t n);
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *h);
+typedef enum { GPIO_PIN_RESET, GPIO_PIN_SET } GPIO_PinState;
+#define DI1_GPIO_Port ((GPIO_TypeDef *)0)
+#define DI1_Pin 0x20
+#define DI2_GPIO_Port ((GPIO_TypeDef *)0)
+#define DI2_Pin 0x40
+GPIO_PinState HAL_GPIO_ReadPin(GPIO_TypeDef *port, uint16_t pin);
+typedef struct { volatile uint32_t BKP0R, BKP1R, BKP2R, BKP3R, BKP4R; } RTC_TypeDef;
+typedef struct { volatile uint32_t CR; } PWR_TypeDef;
+extern RTC_TypeDef fake_rtc;
+extern PWR_TypeDef fake_pwr;
+#define RTC (&fake_rtc)
+#define PWR (&fake_pwr)
+#define PWR_CR_DBP 0x100U
+#define __HAL_RCC_PWR_CLK_ENABLE() ((void)0)
+#define __disable_irq() ((void)0)
+#define __enable_irq() ((void)0)
 ''',
     'spi.h': '#pragma once\n#include "main.h"\nextern SPI_HandleTypeDef hspi3;\n',
     'i2c.h': '#pragma once\n#include "main.h"\nextern I2C_HandleTypeDef hi2c1;\n',
@@ -45,7 +62,7 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *h);
     'iwdg.h': '#pragma once\nextern int hiwdg;\nstatic inline void HAL_IWDG_Refresh(int *h) { (void)h; }\n',
     'health.h': '''#pragma once
 #include <stdint.h>
-typedef enum { HC_RTC = 1, HC_EEPROM, HC_FLASH, HC_SD, HC_MB1 = 6 } HealthComp_t;
+typedef enum { HC_RTC = 1, HC_EEPROM, HC_FLASH, HC_SD, HC_ADS, HC_MB1 = 6 } HealthComp_t;
 void Health_Init(void);
 void Health_BootProbe(void);
 void Health_Report(HealthComp_t c, int reason, const char *detail);

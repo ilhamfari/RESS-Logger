@@ -84,6 +84,9 @@ public:
     static bool save(ModbusSystemConfig &cfg);
     static void resetDefaults(ModbusSystemConfig &cfg);
     static bool validate(const ModbusSystemConfig &cfg, String &reason);
+    // While board inputs are in use a table without devices is valid, and the
+    // device key "io" belongs to the inputs.
+    static void setInputsInUse(bool inUse);
     static bool applyTemplate(ModbusDeviceDraft &draft, const String &name);
     // Puts a draft into a slot. Call for slots 0, 1, 2 ... in order. False if
     // the 256 points are used up.

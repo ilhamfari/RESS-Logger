@@ -9,6 +9,7 @@
 #include "at24c256.h"
 #include "w25q16.h"
 #include "health.h"
+#include "ress_sensors.h"
 
 #define CHECK(c) do { if (!(c)) { printf("FAIL stm line %d: %s\n", __LINE__, #c); exit(1); } } while (0)
 
@@ -45,6 +46,29 @@ HAL_StatusTypeDef W25Q16_EraseSector(W25Q16_Handle_t *d, uint32_t a) { (void)d; 
 HAL_StatusTypeDef W25Q16_StartEraseSector(W25Q16_Handle_t *d, uint32_t a) { return W25Q16_EraseSector(d, a); }
 bool W25Q16_IsBusy(W25Q16_Handle_t *d) { (void)d; return false; }
 
+/* Board inputs: pins not active, fixed voltages on AIN0..AIN3. */
+RTC_TypeDef fake_rtc;
+PWR_TypeDef fake_pwr;
+GPIO_PinState HAL_GPIO_ReadPin(GPIO_TypeDef *port, uint16_t pin) { (void)port; (void)pin; return GPIO_PIN_SET; }
+void Health_Ok(HealthComp_t c) { (void)c; }
+static const int16_t s_raw[4] = { 12000, 7200, 0, 2400 };    /* 5 V, 3 V, 0 V, 1 V */
+static int s_mux;
+HAL_StatusTypeDef HAL_I2C_Mem_Write(I2C_HandleTypeDef *h, uint16_t a, uint16_t mem, uint16_t sz, uint8_t *d, uint16_t n, uint32_t t)
+{
+    (void)h; (void)a; (void)mem; (void)sz; (void)n; (void)t;
+    s_mux = (((d[0] << 8 | d[1]) >> 12) & 7) - 4;
+    return HAL_OK;
+}
+HAL_StatusTypeDef HAL_I2C_Mem_Read(I2C_HandleTypeDef *h, uint16_t a, uint16_t mem, uint16_t sz, uint8_t *d, uint16_t n, uint32_t t)
+{
+    (void)h; (void)a; (void)mem; (void)sz; (void)n; (void)t;
+    d[0] = (uint8_t)(s_raw[s_mux] >> 8); d[1] = (uint8_t)s_raw[s_mux];
+    return HAL_OK;
+}
+/* Let the ADC go round its channels a few times. */
+void stm_run(void) { for (int i = 0; i < 2000; i++) { s_tick++; RESS_IO_Tick1ms(); RESS_IO_Process(); } }
+unsigned stm_inputs(void) { IO_Snapshot_t s; RESS_IO_GetSnapshot(&s); return s.count; }
+
 /* Modbus: every register holds its own address. */
 static ModbusDevice_t *s_devices[MB_MAX_DEVICES];
 static unsigned s_device_count;
@@ -74,6 +98,7 @@ void stm_boot(void)
     static const ESP_Handlers_t h = { .on_config_applied = Applied, .on_ack_tele = AckTele };
     CM_Init();
     Settings_Init();
+    RESS_IO_Init(&hi2c1);
     ESP_Bridge_Init(&s_uart, &h);
     CHECK(s_uart.Init.BaudRate == 460800);
     CHECK(FlashQueue_Init());
@@ -113,6 +138,19 @@ void stm_eeprom_roundtrip(void)
     CHECK(memcmp(devices, CM_GetDevices(), sizeof(devices)) == 0);
 }
 
+/* The input setup: save, forget, load again, as after a restart. */
+void stm_inputs_roundtrip(void)
+{
+    static IO_ChannelConfig_t before[IO_COUNT];
+    memcpy(before, RESS_IO_GetConfig(), sizeof(before));
+    CHECK(Settings_SaveIo());
+    RESS_IO_Init(&hi2c1);
+    CHECK(!RESS_IO_AnyEnabled());
+    CHECK(Settings_LoadIo());
+    CHECK(memcmp(before, RESS_IO_GetConfig(), sizeof(before)) == 0);
+    CM_AllowNoDevices(RESS_IO_AnyEnabled());
+}
+
 /* Poll every device, take a record, queue it in flash, read it back, send it.
  * Returns the number of values the record should carry. */
 unsigned stm_record(uint32_t seq)
@@ -129,7 +167,8 @@ unsigned stm_record(uint32_t seq)
     live.seq = seq;
     live.epoch = 1797000000u + seq;
     live.time = (DS3231_Time_t){ 2026, 12, 13, 1, 2, 0 };
-    CHECK(CM_GetSnapshot(&live.modbus));
+    (void)CM_GetSnapshot(&live.modbus);    /* false without Modbus devices */
+    RESS_IO_GetSnapshot(&live.io);
 
     CHECK(FlashQueue_Push(&live));
     FlashQueue_Process();
@@ -155,6 +194,15 @@ unsigned stm_record(uint32_t seq)
             if (x->value.type == CM_VALUE_TEXT) CHECK(strcmp(x->value.value.text, y->value.value.text) == 0);
             else CHECK(x->value.value.u32 == y->value.value.u32);
         }
+    }
+    CHECK(back.io.count == live.io.count);
+    for (unsigned i = 0; i < live.io.count; i++)
+    {
+        const CM_SnapshotPoint_t *x = &live.io.points[i], *y = &back.io.points[i];
+        CHECK(strcmp(x->key, y->key) == 0 && x->value.valid == y->value.valid);
+        if (!x->value.valid) continue;
+        values++;
+        CHECK(x->value.type == y->value.type && x->value.value.u32 == y->value.value.u32);
     }
     CHECK(ESP_Bridge_SendSnapshot(&back));
     FlashQueue_Done(FQ_MQTT, seq);

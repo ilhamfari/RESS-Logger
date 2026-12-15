@@ -21,6 +21,14 @@ bool Settings_LoadConfig(void);
 /** Store the active Modbus setup; only bytes that changed are written. */
 bool Settings_SaveConfig(void);
 
+/** Restore and apply the stored board input setup. False if there is none. */
+bool Settings_LoadIo(void);
+bool Settings_SaveIo(void);
+
+/** Pulse totals of the digital inputs. False if none were stored. */
+bool Settings_LoadCounters(uint32_t *pulses, uint8_t count);
+bool Settings_SaveCounters(const uint32_t *pulses, uint8_t count);
+
 /** Record interval in minutes; 'fallback' if nothing was stored yet. */
 uint16_t Settings_LoadInterval(uint16_t fallback);
 bool Settings_SaveInterval(uint16_t minutes);

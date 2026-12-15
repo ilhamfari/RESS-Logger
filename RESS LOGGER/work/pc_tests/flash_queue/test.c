@@ -65,8 +65,19 @@ static void Make(RessSnapshot_t *s, uint32_t seq, int layout)
     strcpy(s->gateway_fw_version, "0.1.0");
     s->relays = seq & 3;
     s->modbus.revision = 10 + layout;
-    int devices = layout == 2 ? 16 : 2;
-    int points = layout == 0 ? 25 : (layout == 1 ? 12 : 16);
+    /* 3: like 0 with board inputs; 4: inputs only; 5: the largest of both. */
+    int devices = layout == 2 || layout == 5 ? 16 : (layout == 4 ? 0 : 2);
+    int points = layout == 0 || layout == 3 ? 25 : (layout == 1 ? 12 : 16);
+    s->io.count = layout < 3 ? 0 : (layout == 3 ? 2 : IO_COUNT);
+    for (int i = 0; i < s->io.count; i++)
+    {
+        CM_SnapshotPoint_t *p = &s->io.points[i];
+        snprintf(p->key, sizeof(p->key), "input_%d_%04d", i, layout);
+        p->value.valid = (seq + i) % 5 != 0;
+        p->value.decimals = (uint8_t)(i % 3);
+        if (i % 2 == 0) { p->value.type = CM_VALUE_FLOAT; p->value.value.real = (float)seq * 0.25f + (float)i; }
+        else { p->value.type = CM_VALUE_FIXED; p->value.value.u32 = seq * 100000u + i; }
+    }
     for (int n = 0; n < devices; n++)
     {
         int slot = n == 1 && devices == 2 ? 2 : n;
@@ -125,6 +136,14 @@ static void Same(const RessSnapshot_t *got, int layout)
         }
     }
     CHECK(got->modbus.point_count == want.modbus.point_count);
+    CHECK(got->io.count == want.io.count);
+    for (int i = 0; i < want.io.count; i++)
+    {
+        const CM_SnapshotPoint_t *x = &want.io.points[i], *y = &got->io.points[i];
+        CHECK(strcmp(x->key, y->key) == 0 && x->value.valid == y->value.valid);
+        CHECK(x->value.decimals == y->value.decimals);
+        if (x->value.valid) CHECK(x->value.type == y->value.type && x->value.value.u32 == y->value.value.u32);
+    }
 }
 
 static int LayoutOf(uint32_t rev) { return (int)rev - 10; }
@@ -163,7 +182,7 @@ static void Basics(void)
     Reboot();
     uint32_t seq;
     CHECK(!Take(FQ_MQTT, &seq) && !Take(FQ_SD, &seq));
-    for (uint32_t i = 1; i <= 100; i++) CHECK(Push(i, i <= 40 ? 0 : (i <= 70 ? 1 : 2)));
+    for (uint32_t i = 1; i <= 100; i++) CHECK(Push(i, (int)((i - 1) / 17))); /* every layout */
     CHECK(FlashQueue_Waiting(FQ_MQTT) == 100 && FlashQueue_Waiting(FQ_SD) == 100);
     for (uint32_t i = 1; i <= 60; i++) CHECK(Take(FQ_MQTT, &seq) && seq == i);
     CHECK(FlashQueue_Waiting(FQ_MQTT) == 40 && FlashQueue_Waiting(FQ_SD) == 100);
@@ -194,7 +213,7 @@ static void FullRing(void)
     uint32_t seq, sd_next = 1;
     for (uint32_t i = 1; i <= total; i++)
     {
-        CHECK(Push(i, 2));
+        CHECK(Push(i, 5));
         CHECK(Take(FQ_MQTT, &seq) && seq == i);           /* MQTT keeps up */
         if (i <= 5000) { CHECK(Take(FQ_SD, &seq) && seq == sd_next++); } /* then the card is gone */
     }
@@ -233,7 +252,7 @@ static void PowerCuts(unsigned rounds)
                 if (what <= 2)
                 {
                     pushing = next++;
-                    if (Push(pushing, (int)(round / 40) % 3)) stored[pushing] = 1;
+                    if (Push(pushing, (int)(round / 40) % 6)) stored[pushing] = 1;
                     pushing = 0;
                 }
                 else

@@ -76,9 +76,15 @@ void MX_GPIO_Init(void)
   GPIO_InitStruct.Pin = W5500_1_RST_Pin|RELAY2_Pin|ESP_RST_Pin;
   HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
 
-  /* Inputs: the opto outputs and the ADS1115 ALERT line have on-board pull-ups */
-  GPIO_InitStruct.Pin = DI1_Pin|DI2_Pin|ADC_ALERT_Pin;
+  /* Opto outputs: their only board pull-up goes through an LED, which does not
+   * reach a clean high level, so the internal pull-up is used as well. */
+  GPIO_InitStruct.Pin = DI1_Pin|DI2_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+  GPIO_InitStruct.Pull = GPIO_PULLUP;
+  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
+  /* The ADS1115 ALERT line has an on-board pull-up */
+  GPIO_InitStruct.Pin = ADC_ALERT_Pin;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 

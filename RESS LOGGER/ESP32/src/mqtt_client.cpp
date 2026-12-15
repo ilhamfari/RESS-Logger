@@ -162,7 +162,7 @@ struct DataAdder {
 
 static bool addGenericBatches(JsonArray &batch, const TelemetrySnapshot &snap, uint32_t epoch_ts) {
     bool generic = snap.config_revision != 0U;
-    for (uint8_t slot = 0; slot < MODBUS_DEVICE_SLOTS; ++slot) {
+    for (uint8_t slot = 0; slot < GENERIC_SLOTS; ++slot) {
         const GenericDeviceTelemetry &d = snap.modbus.devices[slot];
         if (!d.enabled) continue;
         generic = true;
@@ -179,6 +179,7 @@ static bool addGenericBatches(JsonArray &batch, const TelemetrySnapshot &snap, u
             case GenericValueType::I32: add(p.key, p.value.i32); break;
             case GenericValueType::FLOAT: add(p.key, p.value.real); break;
             case GenericValueType::TEXT: add(p.key, p.value.text); break;
+            case GenericValueType::FIXED: add(p.key, p.value.number); break;
             default: break;
             }
         }

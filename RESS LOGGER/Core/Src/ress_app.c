@@ -14,6 +14,7 @@
 #include "settings_store.h"
 #include "configurable_modbus.h"
 #include "health.h"
+#include "ress_sensors.h"
 #include "i2c.h"
 #include "usart.h"
 #include <stdio.h>
@@ -309,6 +310,7 @@ static void TakeSnapshot(uint32_t scheduled_epoch, int16_t rssi, uint32_t uptime
     s->epoch = scheduled_epoch;
     s->time_valid = s_time_valid;
     (void)CM_GetSnapshot(&s->modbus);
+    RESS_IO_GetSnapshot(&s->io);
     s->relays = Relay_GetMask();
     if (fw_version != NULL && fw_version[0] != '\0')
     {
@@ -385,11 +387,16 @@ static void OnConfigApplied(void)
     s_config_dirty = true; /* stored from the main loop, after the ACK is out */
 }
 
+static bool HaveSources(void)
+{
+    return CM_GetEnabledDeviceCount() > 0U || RESS_IO_AnyEnabled();
+}
+
 /* One record per interval boundary (:00, :05 ... for 5 minutes), taken from the
  * STM32's own clock. It does not matter whether the ESP32 is running. */
 static void RecordOnSchedule(void)
 {
-    if (!s_time_valid || s_now.year < 2026U || CM_GetEnabledDeviceCount() == 0U) return;
+    if (!s_time_valid || s_now.year < 2026U || !HaveSources()) return;
 
     uint32_t interval_s = (uint32_t)s_interval_min * 60UL;
     uint32_t bucket = (UNIX_EPOCH_2026_UTC + SecondsSince2026(&s_now)) / interval_s;
@@ -552,6 +559,9 @@ void RESS_App_Init(void)
     Modbus_InitChannel(2U, &huart6);
     CM_Init();
     Settings_Init();
+    RESS_IO_Init(&hi2c1);
+    (void)Settings_LoadIo();
+    CM_AllowNoDevices(RESS_IO_AnyEnabled());
     (void)Settings_LoadConfig(); /* poll and record without waiting for the ESP32 */
     s_interval_min = Settings_LoadInterval(DEFAULT_INTERVAL_MIN);
     SetTimezone(Settings_LoadTimezone(RESS_TZ_DEFAULT_MIN));
@@ -580,9 +590,11 @@ void RESS_App_Process(void)
     if (s_config_dirty)
     {
         s_config_dirty = false;
+        (void)Settings_SaveIo(); /* first: the Modbus header carries the revision */
         (void)Settings_SaveConfig();
     }
     FlashQueue_Process();
+    RESS_IO_Process();
     RecordOnSchedule();
     CopyToSd();
     SendQueued();
@@ -628,9 +640,9 @@ void RESS_App_PrintInverters(void)
 
 void RESS_App_LogNow(void)
 {
-    if (CM_GetEnabledDeviceCount() == 0U)
+    if (!HaveSources())
     {
-        RESS_LOG("APP", "nothing to record: no configured Modbus device");
+        RESS_LOG("APP", "nothing to record: no Modbus device and no board input enabled");
         return;
     }
     (void)SnapshotAndLog(0U, 0, 0U, NULL);

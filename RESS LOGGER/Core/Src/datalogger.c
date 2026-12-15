@@ -102,22 +102,23 @@ static bool Append(size_t *len, const char *text)
     return true;
 }
 
-static bool BuildDeviceHeader(const RessSnapshot_t *s, const CM_DeviceSnapshot_t *d, size_t *len)
+static bool BuildDeviceHeader(const CM_SnapshotPoint_t *points, uint8_t count, size_t *len)
 {
     *len = 0U;
     /* The zone is part of the header, so a file never mixes two zones. */
     bool ok = Append(len, "timestamp_utc") && Append(len, RESS_App_TimezoneText()) &&
               Append(len, ",epoch,seq,device,online");
-    for (uint8_t i = 0U; ok && i < d->point_count; i++)
+    for (uint8_t i = 0U; ok && i < count; i++)
     {
-        ok = Append(len, ",") && Append(len, s->modbus.points[d->first_point + i].key);
+        ok = Append(len, ",") && Append(len, points[i].key);
     }
     return ok && Append(len, "\r\n");
 }
 
 /* A value that is missing (offline device, failed read) leaves its cell empty,
  * so the columns always line up with the header. */
-static bool BuildDeviceRow(const RessSnapshot_t *s, const CM_DeviceSnapshot_t *d, size_t *len)
+static bool BuildDeviceRow(const RessSnapshot_t *s, const CM_DeviceSnapshot_t *d,
+                           const CM_SnapshotPoint_t *points, size_t *len)
 {
     int n = snprintf(s_row, sizeof(s_row), "%04u-%02u-%02u %02u:%02u:%02u,%lu,%lu,%s,%u",
                      (unsigned)s_local.year, (unsigned)s_local.month, (unsigned)s_local.date,
@@ -130,7 +131,7 @@ static bool BuildDeviceRow(const RessSnapshot_t *s, const CM_DeviceSnapshot_t *d
     bool ok = true;
     for (uint8_t i = 0U; ok && i < d->point_count; i++)
     {
-        const CM_PointValue_t *v = &s->modbus.points[d->first_point + i].value;
+        const CM_PointValue_t *v = &points[i].value;
         char value[72] = "";
         if (d->online && v->valid)
         {
@@ -139,6 +140,7 @@ static bool BuildDeviceRow(const RessSnapshot_t *s, const CM_DeviceSnapshot_t *d
             case CM_VALUE_U32: snprintf(value, sizeof(value), "%lu", (unsigned long)v->value.u32); break;
             case CM_VALUE_I32: snprintf(value, sizeof(value), "%ld", (long)v->value.i32); break;
             case CM_VALUE_FLOAT: RESS_FmtFixed(value, sizeof(value), v->value.real, v->decimals); break;
+            case CM_VALUE_FIXED: IO_FmtScaled(value, sizeof(value), v->value.u32, v->decimals); break;
             case CM_VALUE_TEXT:
                 snprintf(value, sizeof(value), "%s", v->value.text);
                 for (char *c = value; *c != '\0'; c++)
@@ -171,14 +173,14 @@ static FRESULT HeaderMatches(FIL *f, size_t len, bool *match)
     return fr;
 }
 
-static bool WriteDeviceCsv(const RessSnapshot_t *s, uint8_t slot)
+static bool WriteDeviceCsv(const RessSnapshot_t *s, const CM_DeviceSnapshot_t *d,
+                           const CM_SnapshotPoint_t *points, char id)
 {
-    const CM_DeviceSnapshot_t *d = &s->modbus.devices[slot];
-    /* YYMMDD_N.CSV. N is the device number: 1..9, then A..G for 10..16 (8.3
+    /* YYMMDD_N.CSV. N is the device number: 1..9, then A..G for 10..16, and I
+     * for the board inputs (8.3
      * names have no room for two digits). If the device's points change during
      * the day the old columns no longer fit, so YYMMDDNB.CSV, ...NC.CSV follow.
      * The last name is reused rather than ever blocking telemetry. */
-    const char id = "123456789ABCDEFG"[slot];
     static const char suffix[] = "_BCDEFGHIJKLMNOPQRSTUVWXYZ";
     char path[40] = "";
     FRESULT fr = FR_OK;
@@ -198,7 +200,7 @@ static bool WriteDeviceCsv(const RessSnapshot_t *s, uint8_t slot)
         }
 
         size_t len = 0U;
-        if (!BuildDeviceHeader(s, d, &len)) { fr = FR_INVALID_PARAMETER; break; }
+        if (!BuildDeviceHeader(points, d->point_count, &len)) { fr = FR_INVALID_PARAMETER; break; }
         FIL f; UINT bw = 0U;
         fr = f_open(&f, path, FA_OPEN_ALWAYS | FA_READ | FA_WRITE);
         if (fr != FR_OK) break;
@@ -216,7 +218,7 @@ static bool WriteDeviceCsv(const RessSnapshot_t *s, uint8_t slot)
             if (bw != (UINT)len) fr = FR_DISK_ERR;
         }
         if (fr == FR_OK) fr = f_lseek(&f, f_size(&f));
-        if (fr == FR_OK && !BuildDeviceRow(s, d, &len)) fr = FR_INVALID_PARAMETER;
+        if (fr == FR_OK && !BuildDeviceRow(s, d, points, &len)) fr = FR_INVALID_PARAMETER;
         if (fr == FR_OK)
         {
             fr = f_write(&f, s_row, (UINT)len, &bw);
@@ -236,9 +238,18 @@ static bool WriteGenericCsv(const RessSnapshot_t *s)
 {
     for (uint8_t slot = 0U; slot < CM_MAX_DEVICES; slot++)
     {
-        if (!s->modbus.devices[slot].enabled) continue;
+        const CM_DeviceSnapshot_t *d = &s->modbus.devices[slot];
+        if (!d->enabled) continue;
         HAL_IWDG_Refresh(&hiwdg);
-        if (!WriteDeviceCsv(s, slot)) return false;
+        if (!WriteDeviceCsv(s, d, &s->modbus.points[d->first_point], "123456789ABCDEFG"[slot]))
+            return false;
+    }
+    if (s->io.count > 0U)
+    {
+        CM_DeviceSnapshot_t d = { .enabled = true, .online = true, .device_key = IO_DEVICE_KEY,
+                                  .point_count = s->io.count };
+        HAL_IWDG_Refresh(&hiwdg);
+        if (!WriteDeviceCsv(s, &d, s->io.points, 'I')) return false;
     }
     HAL_IWDG_Refresh(&hiwdg);
     return true;

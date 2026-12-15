@@ -9,11 +9,13 @@ os.makedirs('esp', exist_ok=True)
 
 for f in ('Inc/esp_bridge.h', 'Inc/esp_watch.h', 'Inc/configurable_modbus.h', 'Inc/modbus_master.h',
           'Inc/modbus_core.h', 'Inc/ress_snapshot.h', 'Inc/flash_queue.h', 'Inc/w25q16.h',
-          'Inc/settings_store.h', 'Inc/at24c256.h',
+          'Inc/settings_store.h', 'Inc/at24c256.h', 'Inc/ress_sensors.h', 'Inc/ads1115.h',
+          'Src/ress_sensors.c', 'Src/ads1115.c',
           'Src/esp_bridge.c', 'Src/configurable_modbus.c', 'Src/settings_store.c',
           'Src/flash_queue.c', 'Src/modbus_core.c'):
     shutil.copy(ROOT + 'Core/' + f, 'stm/' + f.split('/')[1])
-for f in ('include/modbus_config.h', 'include/stm32_uart.h', 'src/modbus_config.cpp', 'src/stm32_uart.cpp'):
+for f in ('include/modbus_config.h', 'include/stm32_uart.h', 'src/modbus_config.cpp', 'src/stm32_uart.cpp',
+          'include/io_config.h', 'src/io_config.cpp'):
     shutil.copy(ROOT + 'ESP32/' + f, 'esp/' + f.split('/')[1])
 
 stm = {
@@ -38,13 +40,33 @@ HAL_StatusTypeDef HAL_UART_Init(UART_HandleTypeDef *h);
 HAL_StatusTypeDef HAL_UART_Transmit(UART_HandleTypeDef *h, const uint8_t *d, uint16_t n, uint32_t t);
 HAL_StatusTypeDef HAL_UART_Receive_IT(UART_HandleTypeDef *h, uint8_t *d, uint16_t n);
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *h);
+#define I2C_MEMADD_SIZE_8BIT 1
+HAL_StatusTypeDef HAL_I2C_Mem_Read(I2C_HandleTypeDef *h, uint16_t a, uint16_t mem, uint16_t size, uint8_t *d, uint16_t n, uint32_t t);
+HAL_StatusTypeDef HAL_I2C_Mem_Write(I2C_HandleTypeDef *h, uint16_t a, uint16_t mem, uint16_t size, uint8_t *d, uint16_t n, uint32_t t);
+typedef enum { GPIO_PIN_RESET, GPIO_PIN_SET } GPIO_PinState;
+#define DI1_GPIO_Port ((GPIO_TypeDef *)0)
+#define DI1_Pin 0x20
+#define DI2_GPIO_Port ((GPIO_TypeDef *)0)
+#define DI2_Pin 0x40
+GPIO_PinState HAL_GPIO_ReadPin(GPIO_TypeDef *port, uint16_t pin);
+typedef struct { volatile uint32_t BKP0R, BKP1R, BKP2R, BKP3R, BKP4R; } RTC_TypeDef;
+typedef struct { volatile uint32_t CR; } PWR_TypeDef;
+extern RTC_TypeDef fake_rtc;
+extern PWR_TypeDef fake_pwr;
+#define RTC (&fake_rtc)
+#define PWR (&fake_pwr)
+#define PWR_CR_DBP 0x100U
+#define __HAL_RCC_PWR_CLK_ENABLE() ((void)0)
+#define __disable_irq() ((void)0)
+#define __enable_irq() ((void)0)
 ''',
     'spi.h': '#pragma once\n#include "main.h"\nextern SPI_HandleTypeDef hspi3;\n',
     'i2c.h': '#pragma once\n#include "main.h"\nextern I2C_HandleTypeDef hi2c1;\n',
     'iwdg.h': '#pragma once\nextern int hiwdg;\nstatic inline void HAL_IWDG_Refresh(int *h) { (void)h; }\n',
     'health.h': '''#pragma once
-typedef enum { HC_EEPROM = 2, HC_FLASH = 3, HC_MB1 = 6 } HealthComp_t;
+typedef enum { HC_EEPROM = 2, HC_FLASH = 3, HC_ADS = 5, HC_MB1 = 6 } HealthComp_t;
 void Health_Report(HealthComp_t c, int reason, const char *detail);
+void Health_Ok(HealthComp_t c);
 ''',
     'ress_config.h': '#pragma once\n#define RESS_ESP_BAUD 460800UL\n#define RESS_RELAY_COUNT 2U\n',
     'ress_util.h': '''#pragma once

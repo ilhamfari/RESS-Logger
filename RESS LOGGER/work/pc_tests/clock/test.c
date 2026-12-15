@@ -14,6 +14,7 @@
 #include "w25q16.h"
 #include "health.h"
 #include "fatfs.h"
+#include "ress_sensors.h"
 
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); exit(1); } } while (0)
 
@@ -31,6 +32,12 @@ void Health_Init(void) {}
 void Health_BootProbe(void) {}
 void Health_Report(HealthComp_t c, int reason, const char *d) { (void)d; s_health[c] = reason; }
 void Health_Ok(HealthComp_t c) { s_health[c] = 0; }
+
+/* ---- board inputs: DI1 active, DI2 not; every analog channel at 5.0 V ---- */
+#define ADS_ADDR (0x48 << 1)
+RTC_TypeDef fake_rtc;
+PWR_TypeDef fake_pwr;
+GPIO_PinState HAL_GPIO_ReadPin(GPIO_TypeDef *port, uint16_t pin) { (void)port; return pin == DI1_Pin ? GPIO_PIN_RESET : GPIO_PIN_SET; }
 
 /* ---- DS3231: registers, running on its own seconds counter ---- */
 static bool rtc_present = true;
@@ -55,7 +62,8 @@ static int bin(uint8_t v) { return (v >> 4) * 10 + (v & 15); }
 HAL_StatusTypeDef HAL_I2C_IsDeviceReady(I2C_HandleTypeDef *h, uint16_t a, uint32_t n, uint32_t t) { (void)h; (void)a; (void)n; (void)t; return rtc_present ? HAL_OK : HAL_ERROR; }
 HAL_StatusTypeDef HAL_I2C_Mem_Read(I2C_HandleTypeDef *h, uint16_t a, uint16_t mem, uint16_t sz, uint8_t *d, uint16_t n, uint32_t t)
 {
-    (void)h; (void)a; (void)sz; (void)t;
+    (void)h; (void)sz; (void)t;
+    if (a == ADS_ADDR) { d[0] = 12000 >> 8; d[1] = 12000 & 0xFF; return HAL_OK; }
     if (!rtc_present) return HAL_ERROR;
     if (mem == 0x0F) { d[0] = rtc_status; return HAL_OK; }
     CHECK(mem == 0 && n == 7);
@@ -76,7 +84,8 @@ HAL_StatusTypeDef HAL_I2C_Mem_Read(I2C_HandleTypeDef *h, uint16_t a, uint16_t me
 }
 HAL_StatusTypeDef HAL_I2C_Mem_Write(I2C_HandleTypeDef *h, uint16_t a, uint16_t mem, uint16_t sz, uint8_t *d, uint16_t n, uint32_t t)
 {
-    (void)h; (void)a; (void)sz; (void)t; (void)n;
+    (void)h; (void)sz; (void)t; (void)n;
+    if (a == ADS_ADDR) return HAL_OK;
     if (!rtc_present) return HAL_ERROR;
     if (mem == 0x0F) { rtc_status = d[0]; return HAL_OK; }
     rtc_writes++;
@@ -280,6 +289,39 @@ int main(int argc, char **argv)
         CHECK(Now() == Epoch(2026, 12, 13, 20, 0, 0) && rtc_now() == Now());
         CHECK(LocalNow() == Epoch(2026, 12, 14, 3, 0, 0));
         CHECK(!RESS_App_SetLocalTime(2025, 1, 1, 0, 0, 0));
+    }
+    else if (strcmp(argv[1], "inputs") == 0)
+    {
+        /* A logger with board inputs only, set up as the ESP32 does it. */
+        rtc_set(utc);
+        Boot();
+        char frame[160];
+        FromEsp("CMD,CFGBEGIN,9");
+        for (int slot = 0; slot < CM_MAX_DEVICES; slot++)
+        {
+            snprintf(frame, sizeof(frame), "CMD,CFGDEV,9,%d,0,,1,9600,0,5000,15000,0,0", slot);
+            FromEsp(frame);
+        }
+        FromEsp("CMD,CFGIO,9,0,1,0,1,tank,0,100,250");      /* 0-10 V */
+        FromEsp("CMD,CFGIO,9,1,2,0,2,press,0,16,250");      /* 5 V on 250 ohm: 20 mA */
+        FromEsp("CMD,CFGIO,9,4,2,0,3,water,0,0,1000");      /* counter */
+        FromEsp("CMD,CFGIO,9,5,1,1,0,door,0,0,1");          /* state, inverted */
+        FromEsp("CMD,CFGEND,9");
+        CHECK(CM_GetRevision() == 9 && CM_GetEnabledDeviceCount() == 0 && RESS_IO_AnyEnabled());
+        FromEsp("CMD,IOSET,4,123456.789");
+        Run(120);
+        const char *a = File("261213_I.CSV");
+        CHECK(a != NULL);
+        CHECK(strncmp(a, "timestamp_utc+07:00,epoch,seq,device,online,tank,press,water,door\r\n", 67) == 0);
+        CHECK(strstr(a, ",io,1,50.0,16.00,123456.789,1\r\n") != NULL);
+        CHECK(File("261213_1.CSV") == NULL);
+        printf("%s", a);
+        RESS_App_Init();                              /* restart without the ESP32 */
+        CHECK(CM_GetRevision() == 9 && RESS_IO_AnyEnabled());
+        CHECK(strcmp(RESS_IO_GetConfig()[4].key, "water") == 0 && RESS_IO_GetConfig()[5].invert == 1);
+        IO_Snapshot_t io;
+        RESS_IO_GetSnapshot(&io);
+        CHECK(io.count == 4 && io.points[2].value.value.u32 == 123456789U);
     }
     else
     {

@@ -17,6 +17,8 @@
 #define LAYOUT_MAGIC    0x3254594CUL  /* "LYT2" */
 #define RECORD_MAGIC    0x5251U
 #define REC_MAX         2048U
+#define IO_TAIL_MARK    0x49U    /* 'I': board input values follow */
+#define IO_TAIL_POINT   (CM_KEY_LENGTH + 6U)    /* name, decimals, type, value */
 
 /* Flag bits start as 1 (erased flash) and are cleared once, never set again. */
 #define FLAG_UNCOMMITTED 0x01U
@@ -398,6 +400,8 @@ static uint16_t Encode(const RessSnapshot_t *s, uint8_t slot_index, uint32_t has
     h.relays = s->relays;
 
     uint32_t pos = sizeof(h);
+    uint8_t inputs = s->io.count <= IO_COUNT ? s->io.count : 0U;
+    uint32_t tail = inputs > 0U ? 2U + (uint32_t)inputs * IO_TAIL_POINT : 0U;
     for (uint8_t slot = 0U; slot < CM_MAX_DEVICES; slot++)
     {
         const CM_DeviceSnapshot_t *d = &s->modbus.devices[slot];
@@ -417,7 +421,7 @@ static uint16_t Encode(const RessSnapshot_t *s, uint8_t slot_index, uint32_t has
                 len++; /* length byte */
             }
             /* Keep room for one byte per remaining point. */
-            if (pos + 1U + len > REC_MAX - (uint32_t)CM_MAX_POINTS)
+            if (pos + 1U + len > REC_MAX - (uint32_t)CM_MAX_POINTS - tail)
             {
                 type = (uint8_t)CM_VALUE_NONE;
             }
@@ -434,6 +438,25 @@ static uint16_t Encode(const RessSnapshot_t *s, uint8_t slot_index, uint32_t has
                 memcpy(&s_buf[pos], &v->value.u32, 4U);
                 pos += 4U;
             }
+        }
+    }
+
+    /* Board inputs, with their names: they are few and need no stored layout.
+     * Records without them end before this, so old ones still read back. */
+    if (inputs > 0U)
+    {
+        s_buf[pos++] = IO_TAIL_MARK;
+        s_buf[pos++] = inputs;
+        for (uint8_t i = 0U; i < inputs; i++)
+        {
+            const CM_SnapshotPoint_t *p = &s->io.points[i];
+            memcpy(&s_buf[pos], p->key, CM_KEY_LENGTH);
+            pos += CM_KEY_LENGTH;
+            s_buf[pos++] = p->value.decimals;
+            s_buf[pos++] = p->value.valid ? (uint8_t)p->value.type : (uint8_t)CM_VALUE_NONE;
+            if (!p->value.valid) continue;
+            memcpy(&s_buf[pos], &p->value.value.u32, 4U);
+            pos += 4U;
         }
     }
 
@@ -517,12 +540,33 @@ static bool Decode(uint32_t addr, uint16_t length, RessSnapshot_t *out)
             }
         }
     }
+
+    if (pos == length) return true;
+    if (pos + 2U > length || s_buf[pos] != IO_TAIL_MARK || s_buf[pos + 1U] > IO_COUNT) return false;
+    out->io.count = s_buf[pos + 1U];
+    pos += 2U;
+    for (uint8_t i = 0U; i < out->io.count; i++)
+    {
+        CM_SnapshotPoint_t *q = &out->io.points[i];
+        if (pos + CM_KEY_LENGTH + 2U > length) return false;
+        memcpy(q->key, &s_buf[pos], CM_KEY_LENGTH);
+        q->key[CM_KEY_LENGTH - 1U] = '\0';
+        pos += CM_KEY_LENGTH;
+        q->value.decimals = s_buf[pos++];
+        uint8_t type = s_buf[pos++];
+        if (type == (uint8_t)CM_VALUE_NONE) continue;
+        if (pos + 4U > length) return false;
+        q->value.valid = true;
+        q->value.type = (CM_ValueType_t)type;
+        memcpy(&q->value.value.u32, &s_buf[pos], 4U);
+        pos += 4U;
+    }
     return true;
 }
 
 bool FlashQueue_Push(const RessSnapshot_t *s)
 {
-    if (!s_ready || s == NULL || s->modbus.device_count == 0U) return false;
+    if (!s_ready || s == NULL || (s->modbus.device_count == 0U && s->io.count == 0U)) return false;
 
     uint32_t hash = 0U;
     int slot = StoreLayout(&s->modbus, &hash);

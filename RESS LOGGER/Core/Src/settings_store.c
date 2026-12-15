@@ -4,6 +4,7 @@
 #include "health.h"
 #include "i2c.h"
 #include "iwdg.h"
+#include "ress_sensors.h"
 #include "ress_config.h"
 #include "ress_util.h"
 #include <string.h>
@@ -13,6 +14,10 @@
 #define ADDR_RELAYS     0x0020U
 #define ADDR_HEADER     0x0040U
 #define ADDR_DEVICES    0x0080U
+#define ADDR_IO         0x7E00U
+#define ADDR_COUNTERS   0x7F00U      /* two copies, one EEPROM page apart */
+#define MAGIC_IO        0x52494F43UL /* "RIOC" */
+#define MAGIC_COUNTERS  0x52504C53UL /* "RPLS" */
 #define CHUNK           64U          /* EEPROM page size */
 #define MAGIC_CONFIG    0x32464352UL /* "RCF2": shared point pool */
 #define MAGIC_INTERVAL  0x52494E54UL /* "RINT" */
@@ -22,7 +27,7 @@
 #define ADDR_POINTS     (ADDR_DEVICES + DEVICES_SIZE)   /* only the used points */
 
 _Static_assert(ADDR_DEVICES + CM_MAX_DEVICES * sizeof(CM_DeviceConfig_t) +
-               CM_MAX_POINTS * sizeof(CM_PointConfig_t) <= 32768U,
+               CM_MAX_POINTS * sizeof(CM_PointConfig_t) <= ADDR_IO,
                "Modbus setup does not fit in the EEPROM");
 
 typedef struct
@@ -56,7 +61,26 @@ typedef struct
     uint16_t reserved;
 } RelayRecord_t;
 
+typedef struct
+{
+    uint32_t magic;
+    uint32_t crc;
+    IO_ChannelConfig_t channel[IO_COUNT];
+} IoRecord_t;
+
+typedef struct
+{
+    uint32_t magic;
+    uint32_t serial;    /* the newer of the two copies has the higher one */
+    uint32_t pulses[IO_DI_COUNT];
+    uint32_t crc;       /* of everything before it */
+} CounterRecord_t;
+
+_Static_assert(ADDR_IO + sizeof(IoRecord_t) <= ADDR_COUNTERS && sizeof(CounterRecord_t) <= CHUNK,
+               "board input settings overlap");
+
 static AT24C256_Handle_t s_eeprom;
+static uint32_t s_counter_serial;
 
 static uint32_t Hash(uint32_t h, const uint8_t *data, uint32_t len)
 {
@@ -227,4 +251,71 @@ bool Settings_SaveInterval(uint16_t minutes)
     bool ok = Update(ADDR_INTERVAL, &r, sizeof(r));
     if (!ok) Health_Report(HC_EEPROM, 3U, "interval write failed (check WP jumper J10)");
     return ok;
+}
+
+bool Settings_LoadIo(void)
+{
+    IoRecord_t r;
+    if (!Read(ADDR_IO, &r, sizeof(r)) || r.magic != MAGIC_IO ||
+        r.crc != Hash(2166136261UL, (const uint8_t *)r.channel, sizeof(r.channel)))
+    {
+        return false;
+    }
+    return RESS_IO_Load(r.channel);
+}
+
+bool Settings_SaveIo(void)
+{
+    IoRecord_t r;
+    memset(&r, 0, sizeof(r));
+    r.magic = MAGIC_IO;
+    memcpy(r.channel, RESS_IO_GetConfig(), sizeof(r.channel));
+    r.crc = Hash(2166136261UL, (const uint8_t *)r.channel, sizeof(r.channel));
+    bool ok = Update(ADDR_IO, &r, sizeof(r));
+    if (!ok) Health_Report(HC_EEPROM, 3U, "input setup write failed (check WP jumper J10)");
+    return ok;
+}
+
+static bool ReadCounters(uint8_t copy, CounterRecord_t *r)
+{
+    return Read((uint16_t)(ADDR_COUNTERS + copy * CHUNK), r, sizeof(*r)) &&
+           r->magic == MAGIC_COUNTERS &&
+           r->crc == Hash(2166136261UL, (const uint8_t *)r, sizeof(*r) - sizeof(r->crc));
+}
+
+bool Settings_LoadCounters(uint32_t *pulses, uint8_t count)
+{
+    CounterRecord_t r, best;
+    bool found = false;
+    memset(&best, 0, sizeof(best));
+    for (uint8_t copy = 0U; copy < 2U; copy++)
+    {
+        if (ReadCounters(copy, &r) && (!found || r.serial > best.serial))
+        {
+            best = r;
+            found = true;
+        }
+    }
+    s_counter_serial = best.serial;
+    if (!found) return false;
+    for (uint8_t i = 0U; i < count && i < IO_DI_COUNT; i++) pulses[i] = best.pulses[i];
+    return true;
+}
+
+/* The two copies take turns: a power cut keeps the older one. */
+bool Settings_SaveCounters(const uint32_t *pulses, uint8_t count)
+{
+    CounterRecord_t r;
+    memset(&r, 0, sizeof(r));
+    r.magic = MAGIC_COUNTERS;
+    r.serial = s_counter_serial + 1U;
+    for (uint8_t i = 0U; i < count && i < IO_DI_COUNT; i++) r.pulses[i] = pulses[i];
+    r.crc = Hash(2166136261UL, (const uint8_t *)&r, sizeof(r) - sizeof(r.crc));
+    if (!Update((uint16_t)(ADDR_COUNTERS + (r.serial & 1U) * CHUNK), &r, sizeof(r)))
+    {
+        Health_Report(HC_EEPROM, 3U, "counter write failed (check WP jumper J10)");
+        return false;
+    }
+    s_counter_serial = r.serial;
+    return true;
 }

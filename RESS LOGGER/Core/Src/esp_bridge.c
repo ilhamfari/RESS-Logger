@@ -3,6 +3,7 @@
 #include "ress_util.h"
 #include "configurable_modbus.h"
 #include "modbus_core.h"
+#include "ress_sensors.h"
 #include "ress_config.h"
 #include <stdlib.h>
 #include <string.h>
@@ -279,6 +280,7 @@ static void HandleFrame(char *line)
     if (strcmp(tok[0], "CMD") == 0 && nt >= 3U && strcmp(tok[1], "CFGBEGIN") == 0)
     {
         uint32_t rev = (uint32_t)strtoul(tok[2], NULL, 10);
+        RESS_IO_StageBegin(rev);
         SendFrame(CM_StageBegin(rev) ? "ACK,CFGBEGIN" : "ERR,CFGBEGIN");
     }
     else if (strcmp(tok[0], "CMD") == 0 && nt >= 13U && strcmp(tok[1], "CFGDEV") == 0)
@@ -323,11 +325,37 @@ static void HandleFrame(char *line)
         pnt.source_c = (int8_t)strtol(tok[20], NULL, 10);
         SendFrame(CM_StagePoint(rev, slot, index, &pnt) ? "ACK,CFGPT" : "ERR,CFGPT");
     }
+    else if (strcmp(tok[0], "CMD") == 0 && nt >= 11U && strcmp(tok[1], "CFGIO") == 0)
+    {
+        /* CMD,CFGIO,<rev>,<channel>,<mode>,<invert>,<decimals>,<key>,<low>,<high>,<param> */
+        IO_ChannelConfig_t c;
+        memset(&c, 0, sizeof(c));
+        c.mode = (uint8_t)strtoul(tok[4], NULL, 10);
+        c.invert = (uint8_t)strtoul(tok[5], NULL, 10);
+        c.decimals = (uint8_t)strtoul(tok[6], NULL, 10);
+        snprintf(c.key, sizeof(c.key), "%s", tok[7]);
+        c.low = strtof(tok[8], NULL);
+        c.high = strtof(tok[9], NULL);
+        c.param = strtof(tok[10], NULL);
+        bool ok = RESS_IO_Stage((uint32_t)strtoul(tok[2], NULL, 10),
+                                (uint8_t)strtoul(tok[3], NULL, 10), &c);
+        SendFrame(ok ? "ACK,CFGIO" : "ERR,CFGIO");
+    }
+    else if (strcmp(tok[0], "CMD") == 0 && nt >= 4U && strcmp(tok[1], "IOSET") == 0)
+    {
+        char reply[24];
+        unsigned channel = (unsigned)strtoul(tok[2], NULL, 10);
+        bool ok = channel < IO_COUNT && RESS_IO_SetCounter((uint8_t)channel, strtod(tok[3], NULL));
+        snprintf(reply, sizeof(reply), "%s,IOSET,%u", ok ? "ACK" : "ERR", channel);
+        SendFrame(reply);
+    }
     else if (strcmp(tok[0], "CMD") == 0 && nt >= 3U && strcmp(tok[1], "CFGEND") == 0)
     {
         uint32_t rev = (uint32_t)strtoul(tok[2], NULL, 10);
         char reason[64], response[96];
+        CM_AllowNoDevices(RESS_IO_StageAnyEnabled());
         bool ok = CM_StageCommit(rev, reason, sizeof(reason));
+        if (ok) RESS_IO_Commit();
         snprintf(response, sizeof(response), "%s,CFG,%lu,%s", ok ? "ACK" : "ERR",
                  (unsigned long)rev, reason);
         SendFrame(response);
@@ -553,12 +581,26 @@ static bool SendValue(uint32_t seq, uint8_t slot, const char *key, const CM_Poin
         type = 'F'; RESS_FmtFixed(value, sizeof(value), v->value.real, v->decimals); break;
     case CM_VALUE_TEXT:
         type = 'S'; HexEncode(v->value.text, value, sizeof(value)); break;
+    case CM_VALUE_FIXED:
+        type = 'D'; IO_FmtScaled(value, sizeof(value), v->value.u32, v->decimals); break;
     default: return true;
     }
     snprintf(payload, sizeof(payload), "DATA,VAL,%lu,%u,%s,%c,%s", (unsigned long)seq,
              (unsigned)slot, key, type, value);
     (*sent)++;
     return SendFrame(payload);
+}
+
+/* The board inputs are one more device after the Modbus ones. */
+static bool SendInputs(uint32_t seq, const IO_Snapshot_t *io, uint16_t *sent)
+{
+    if (io->count == 0U) return true;
+    bool ok = SendDevLine(seq, IO_LINK_SLOT, IO_DEVICE_KEY, true);
+    for (uint8_t i = 0U; i < io->count; i++)
+    {
+        ok &= SendValue(seq, IO_LINK_SLOT, io->points[i].key, &io->points[i].value, sent);
+    }
+    return ok;
 }
 
 /* REQ,LIVE: current values for the open web page. No SD write, no MQTT, and no
@@ -579,6 +621,10 @@ static void SendLive(void)
                 (void)SendValue(0U, slot, d.points[i].key, &d.values[i], &sent);
         }
     }
+    IO_Snapshot_t io;
+    uint16_t sent = 0U;
+    RESS_IO_GetSnapshot(&io);
+    (void)SendInputs(0U, &io, &sent);
     (void)SendFrame("DATA,LIVEEND");
     s_quiet = false;
 }
@@ -605,6 +651,7 @@ static bool SendGenericSnapshot(const RessSnapshot_t *s)
             ok &= SendValue(s->seq, slot, p->key, &p->value, &values);
         }
     }
+    ok &= SendInputs(s->seq, &s->io, &values);
 
     if (s->gateway_health_valid)
     {
@@ -641,7 +688,7 @@ bool ESP_Bridge_SendSnapshot(const RessSnapshot_t *s)
         return false;
     }
 
-    if (s->modbus.revision != 0U || s->modbus.device_count != 0U)
+    if (s->modbus.revision != 0U || s->modbus.device_count != 0U || s->io.count != 0U)
     {
         return SendGenericSnapshot(s);
     }

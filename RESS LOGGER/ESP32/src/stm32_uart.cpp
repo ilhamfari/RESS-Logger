@@ -18,6 +18,10 @@ static uint32_t s_raw_id = 0;      /* request we are waiting for */
 static bool s_raw_done = false;
 static bool s_raw_ok = false;
 static String s_raw_result;
+static const IoSystemConfig *s_inputs = nullptr;
+static uint8_t s_ioset_channel = 0xFF;  /* counter we are waiting for */
+static bool s_ioset_done = false;
+static bool s_ioset_ok = false;
 
 static uint32_t s_stm_revision = 0;
 static uint32_t s_stm_resets = 0;
@@ -183,8 +187,37 @@ bool STM32UARTBridge::sendModbusConfig(const ModbusSystemConfig &config) {
             if (!sendConfigFrameAndWait(payload, "CFGPT")) return false;
         }
     }
+    /* Only inputs in use are sent: with all of them off nothing changes, also
+     * for an STM32 without input support. */
+    for (uint8_t ch = 0; s_inputs != nullptr && ch < IO_COUNT; ++ch) {
+        const IoChannelConfig &c = s_inputs->channel[ch];
+        if (c.mode == IO_MODE_OFF) continue;
+        snprintf(payload, sizeof(payload), "CMD,CFGIO,%lu,%u,%u,%u,%u,%s,%.7g,%.7g,%.7g",
+                 (unsigned long)config.revision, (unsigned)ch, (unsigned)c.mode, (unsigned)c.invert,
+                 (unsigned)c.decimals, c.key, (double)c.low, (double)c.high, (double)c.param);
+        if (!sendConfigFrameAndWait(payload, "CFGIO")) return false;
+    }
     snprintf(payload, sizeof(payload), "CMD,CFGEND,%lu", (unsigned long)config.revision);
     return sendConfigFrameAndWait(payload, "CFG");
+}
+
+void STM32UARTBridge::setInputs(const IoSystemConfig *inputs) {
+    s_inputs = inputs;
+}
+
+bool STM32UARTBridge::setCounter(uint8_t channel, double total) {
+    char payload[64];
+    snprintf(payload, sizeof(payload), "CMD,IOSET,%u,%.3f", (unsigned)channel, total);
+    s_ioset_channel = channel;
+    s_ioset_done = false;
+    if (!sendFrame(payload)) return false;
+    const uint32_t started = millis();
+    while (!s_ioset_done && millis() - started < 1500UL) {
+        process();
+        delay(1);
+    }
+    s_ioset_channel = 0xFF;
+    return s_ioset_done && s_ioset_ok;
 }
 
 bool STM32UARTBridge::rawRequest(uint8_t channel, uint32_t baud, uint8_t format,
@@ -420,7 +453,7 @@ void STM32UARTBridge::handleLine(char *line) {
             }
         } else if (strcmp(tokens[1], "DEV") == 0 && count >= 6) {
             uint8_t slot = static_cast<uint8_t>(atoi(tokens[3]));
-            if (slot < MODBUS_DEVICE_SLOTS) {
+            if (slot < GENERIC_SLOTS) {
                 GenericDeviceTelemetry &d = s_current_snap.modbus.devices[slot];
                 d.first_point = s_current_snap.modbus.point_count;
                 d.point_count = 0;
@@ -430,12 +463,12 @@ void STM32UARTBridge::handleLine(char *line) {
             }
         } else if (strcmp(tokens[1], "VAL") == 0 && count >= 7) {
             uint8_t slot = static_cast<uint8_t>(atoi(tokens[3]));
-            if (slot < MODBUS_DEVICE_SLOTS) {
+            if (slot < GENERIC_SLOTS) {
                 GenericTable &table = s_current_snap.modbus;
                 GenericDeviceTelemetry &d = table.devices[slot];
                 /* Values follow their DEV line. Without it they are dropped. */
                 if (d.enabled && d.first_point + d.point_count == table.point_count &&
-                    d.point_count < MODBUS_MAX_POINTS && table.point_count < MODBUS_TOTAL_POINTS) {
+                    d.point_count < MODBUS_MAX_POINTS && table.point_count < MODBUS_TOTAL_POINTS + IO_COUNT) {
                     d.point_count++;
                     GenericPointTelemetry &v = table.points[table.point_count++];
                     memset(&v, 0, sizeof(v));
@@ -446,6 +479,7 @@ void STM32UARTBridge::handleLine(char *line) {
                     case 'I': v.type=GenericValueType::I32; v.value.i32=strtol(tokens[6],nullptr,10); break;
                     case 'F': v.type=GenericValueType::FLOAT; v.value.real=atof(tokens[6]); break;
                     case 'S': v.type=GenericValueType::TEXT; hexDecode(tokens[6],v.value.text,sizeof(v.value.text)); break;
+                    case 'D': v.type=GenericValueType::FIXED; v.value.number=atof(tokens[6]); break;
                     default: v.valid=false; v.type=GenericValueType::NONE; break;
                     }
                 }
@@ -499,10 +533,17 @@ void STM32UARTBridge::handleLine(char *line) {
         }
     } else if ((strcmp(tokens[0], "ACK") == 0 || strcmp(tokens[0], "ERR") == 0) &&
                (strcmp(tokens[1], "CFGBEGIN") == 0 ||strcmp(tokens[1], "CFGDEV") == 0 ||
-                strcmp(tokens[1], "CFGPT") == 0 || strcmp(tokens[1], "CFG") == 0)) {
+                strcmp(tokens[1], "CFGPT") == 0 || strcmp(tokens[1], "CFG") == 0 ||
+                strcmp(tokens[1], "CFGIO") == 0)) {
         s_config_ack_ok = strcmp(tokens[0], "ACK") == 0;
         strlcpy(s_config_ack_name, tokens[1], sizeof(s_config_ack_name));
         ++s_config_ack_counter;
+    } else if ((strcmp(tokens[0], "ACK") == 0 || strcmp(tokens[0], "ERR") == 0) &&
+               strcmp(tokens[1], "IOSET") == 0 && count >= 3) {
+        if (static_cast<uint8_t>(atoi(tokens[2])) == s_ioset_channel) {
+            s_ioset_ok = strcmp(tokens[0], "ACK") == 0;
+            s_ioset_done = true;
+        }
     } else if (strcmp(tokens[0], "ACK") == 0 && strcmp(tokens[1], "RELAY") == 0) {
         // ACK,RELAY,<ch>,<state>
         if (count >= 4) {

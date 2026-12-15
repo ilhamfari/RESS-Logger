@@ -1,69 +1,65 @@
 /**
   * @file    ress_sensors.h
-  * @brief   Board-specific mapping of the single ADS1115's 4 channels to
-  *          the logger's 0-10V and 4-20mA field inputs, with engineering
-  *          unit conversion.
+  * @brief   The board's own inputs, reported as one extra device "io".
   *
-  * Channel map (per schematic):
-  *   AIN0 -> 0-10V input #1  (LM324 divider: R2=175k, R5=75k to GND)
-  *   AIN1 -> 0-10V input #2  (same divider network)
-  *   AIN2 -> 4-20mA input #1 (150R shunt, R14)
-  *   AIN3 -> 4-20mA input #2 (150R shunt, R18)
-  *
-  * Divider ratio for the 0-10V channels is derived from R2/R5 assuming
-  * the LM324 stage is a unity-gain buffer following a resistive divider
-  * (Vout = Vin * R5/(R2+R5)). VERIFY against the actual schematic net
-  * list / measure it on hardware before trusting logged values -- the
-  * op-amp feedback routing was inferred from the pinout doc, not traced.
+  *          Channels 0..3 are the analog inputs ai1..ai4 (ADS1115 AIN0..AIN3):
+  *          0-10 V, or 4-20 mA with a shunt resistor fitted outside the board.
+  *          Channels 4..5 are the isolated digital inputs di1, di2 (PA5, PA6,
+  *          LOW = active): on/off state or pulse counter.
   */
 
 #ifndef RESS_SENSORS_H
 #define RESS_SENSORS_H
 
-#include "ads1115.h"
+#include "main.h"
+#include "ress_snapshot.h"
+#include <stdbool.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-typedef enum
-{
-    RESS_CH_VOLTAGE_0 = ADS1115_CH0, /* 0-10V input #1 */
-    RESS_CH_VOLTAGE_1 = ADS1115_CH1, /* 0-10V input #2 */
-    RESS_CH_CURRENT_0 = ADS1115_CH2, /* 4-20mA input #1 */
-    RESS_CH_CURRENT_1 = ADS1115_CH3, /* 4-20mA input #2 */
-    RESS_CH_COUNT     = 4,
-} RESS_Channel_t;
+/* Modes are stored and sent as numbers: add new ones at the end only. */
+#define IO_MODE_OFF       0U
+#define IO_MODE_VOLTAGE   1U  /* analog channels: 0-10 V */
+#define IO_MODE_CURRENT   2U  /* analog channels: 4-20 mA */
+#define IO_MODE_STATE     1U  /* digital channels: 1 = active */
+#define IO_MODE_COUNTER   2U  /* digital channels: pulse total */
 
-/* Latest scaled reading per channel, updated by RESS_Sensors_OnConversionReady() */
 typedef struct
 {
-    float voltage_0_V;   /* field voltage, channel AIN0, volts */
-    float voltage_1_V;   /* field voltage, channel AIN1, volts */
-    float current_0_mA;  /* field current, channel AIN2, milliamps */
-    float current_1_mA;  /* field current, channel AIN3, milliamps */
-    bool  valid;          /* true once every channel has been read at least once */
-} RESS_SensorData_t;
+    uint8_t mode;
+    uint8_t invert;             /* digital: open means active */
+    uint8_t decimals;
+    char key[CM_KEY_LENGTH];
+    float low, high;            /* analog: value at 0/10 V or 4/20 mA */
+    float param;                /* 4-20 mA: shunt ohms; counter: pulses per unit */
+} IO_ChannelConfig_t;
 
-/**
-  * @brief Init the ADS1115 handle and start the round-robin conversion
-  *        cycle on AIN0. Call once after MX_I2C1_Init().
-  */
-void RESS_Sensors_Init(I2C_HandleTypeDef *hi2c);
+void RESS_IO_Init(I2C_HandleTypeDef *hi2c);
+/** Call every millisecond (SysTick): debounce and pulse counting. */
+void RESS_IO_Tick1ms(void);
+/** Main loop: reads the ADS1115 without waiting and saves the counters. */
+void RESS_IO_Process(void);
 
-/**
-  * @brief Call from HAL_GPIO_EXTI_Callback() when the ADS1115 ALERT/RDY
-  *        pin (PE0 / EXTI0) fires. Reads the just-completed conversion,
-  *        stores the scaled result, and starts the next channel's
-  *        conversion (round-robin AIN0 -> AIN1 -> AIN2 -> AIN3 -> AIN0...).
-  */
-void RESS_Sensors_OnConversionReady(void);
+/* A new setup arrives with the Modbus setup: channels not staged are off. */
+void RESS_IO_StageBegin(uint32_t revision);
+bool RESS_IO_Stage(uint32_t revision, uint8_t channel, const IO_ChannelConfig_t *config);
+bool RESS_IO_StageAnyEnabled(void);
+void RESS_IO_Commit(void);
 
-/**
-  * @brief Get a snapshot of the latest readings. Safe to call from the
-  *        main loop; does not block on I2C.
-  */
-void RESS_Sensors_GetLatest(RESS_SensorData_t *out);
+/** Restore a stored setup (IO_COUNT entries). False if it is not usable. */
+bool RESS_IO_Load(const IO_ChannelConfig_t *config);
+const IO_ChannelConfig_t *RESS_IO_GetConfig(void);
+bool RESS_IO_AnyEnabled(void);
+
+/** Current values of the enabled channels; a missing reading is not valid. */
+void RESS_IO_GetSnapshot(IO_Snapshot_t *out);
+/** Set a counter's total, in units, to match a meter. */
+bool RESS_IO_SetCounter(uint8_t channel, double total);
+/** Console command IO. */
+void RESS_IO_Print(void);
 
 #ifdef __cplusplus
 }

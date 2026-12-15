@@ -75,7 +75,8 @@ typedef enum
     CM_VALUE_U32,
     CM_VALUE_I32,
     CM_VALUE_FLOAT,
-    CM_VALUE_TEXT
+    CM_VALUE_TEXT,
+    CM_VALUE_FIXED      /* u32 holding the value times 10^decimals */
 } CM_ValueType_t;
 
 typedef struct
@@ -183,6 +184,10 @@ bool CM_StageDevice(uint32_t revision, uint8_t slot, const CM_DeviceConfig_t *de
 bool CM_StagePoint(uint32_t revision, uint8_t slot, uint8_t index,
                    const CM_PointConfig_t *point);
 bool CM_StageCommit(uint32_t revision, char *reason, uint16_t reason_size);
+
+/* A setup without any enabled Modbus device is accepted only when the board
+ * inputs are in use: the logger then records those alone. */
+void CM_AllowNoDevices(bool allow);
 
 /* True while a new setup is arriving: polling pauses so it arrives quickly. */
 bool CM_ConfigBusy(void);

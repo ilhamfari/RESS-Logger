@@ -95,6 +95,8 @@ legend{font-size:11px;font-weight:700;letter-spacing:.1em;text-transform:upperca
 var C=null,S=null,M=null;                       /* settings, live status, Modbus table */
 var dev=0,edit=null,draft=null,isNew=false,dirty=false,busy=false;
 var testHex=null,testOut="";                    /* "Test a request" input and result */
+var IO=null,ioDirty=false,ioMsg="";             /* board input setup; null if not available */
+var IO_NAMES=["AI1 (AIN0)","AI2 (AIN1)","AI3 (AIN2)","AI4 (AIN3)","DI1 (IN_0)","DI2 (IN_1)"];
 var DERIVED=[3,4,5];                            /* Multiply, Add, Average 3 */
 /* Time zones, minutes from UTC */
 var ZONES=[-720,-660,-600,-570,-540,-480,-420,-360,-300,-240,-210,-180,-120,-60,0,60,120,180,210,240,270,300,330,345,360,390,420,480,525,540,570,600,630,660,720,765,780,840];
@@ -130,6 +132,12 @@ function lastValue(i,key){
   return v?v.v:"-";
 }
 function withUnit(i,key,unit){var v=lastValue(i,key);return v==="-"?v:v+" "+unit;}
+function inputText(x){return x&&x.v!==undefined?x.v+(x.u?" "+x.u:""):"-";}
+function inputValue(i){return inputText(S&&S.io&&S.io.find(function(x){return x.c===i;}));}
+function inputsCard(){
+  if(!S.io||!S.io.length)return "";
+  return '<div class="card"><h2>Board inputs</h2><div class="muted small mono">io</div><div class="values">'+S.io.map(function(x){return '<div class="val"><span>'+esc(x.n||x.k)+"</span><b>"+esc(inputText(x))+"</b></div>";}).join("")+"</div></div>";
+}
 
 /* ---------- dashboard ---------- */
 function dashboard(){
@@ -149,7 +157,7 @@ function dashboard(){
     .map(function(r){return "<tr><td>"+r[0]+"</td><td>"+r[1]+"</td></tr>";}).join("")+"</tbody></table></div>";
   h+='<div class="card"><h2>Relay control</h2><table><thead><tr><th>Channel</th><th>Pin</th><th>Status</th><th>Switch</th></tr></thead><tbody>'+
     [1,2].map(function(n){var v=S.relays["r"+n]==1;return "<tr><td>Relay "+n+'</td><td class="mono">'+(n===1?"PA7":"PC0")+"</td><td>"+pill(v?"ok":"off",v?"ON":"OFF")+'</td><td><button class="switch '+(v?"on":"")+'" role="switch" aria-checked="'+v+'" aria-label="Relay '+n+'" data-relay="'+n+'"></button></td></tr>';}).join("")+"</tbody></table></div>";
-  h+='<div class="grid">'+S.modbus.map(function(m,i){
+  h+='<div class="grid">'+inputsCard()+S.modbus.map(function(m,i){
     if(!m.enabled&&!m.name)return "";             /* empty device slot */
     var list=m.online?m.metrics.slice(0,8):[];
     return '<div class="card"><div class="row"><h2>'+esc(m.name)+"</h2>"+devState(i)+'</div><div class="muted small mono">'+esc(m.key)+"</div>"+
@@ -313,8 +321,8 @@ function templateRows(d){
 }
 function devicesPage(){
   if(!M){
-    Promise.all([json("/api/modbus"),json("/api/templates").catch(function(){return {list:[]};})])
-    .then(function(r){M=r[0];TPL=r[1].list;render();}).catch(fail);
+    Promise.all([json("/api/modbus"),json("/api/templates").catch(function(){return {list:[]};}),json("/api/io").catch(function(){return null;})])
+    .then(function(r){M=r[0];TPL=r[1].list;if(!ioDirty){IO=r[2];ioMsg="";}render();}).catch(fail);
     return "Loading...";
   }
   var list=M.devices.map(function(x,i){return i;}).filter(function(i){return used(M.devices[i]);});
@@ -323,7 +331,7 @@ function devicesPage(){
   var h='<h1>Devices</h1><p class="sub">'+list.length+" of "+M.devices.length+" devices &middot; "+total+" of "+M.total+" points &middot; configuration revision "+M.rev+" &middot; read-only Modbus RTU FC03/FC04</p>";
   h+='<div class="tabs">'+list.map(function(i){var x=M.devices[i];return '<button class="'+(i===dev?"on":"")+'" data-dev="'+i+'">'+esc(x.name||("Device "+(i+1)))+' <span class="muted">'+x.pts.length+"</span></button>";}).join("")+
     '<button class="primary" data-newdev="1"'+(list.length>=M.devices.length||full?" disabled":"")+">+ Add device</button></div>";
-  if(!list.length)return h+(dirty?saveBar():"");
+  if(!list.length)return h+inputsForm()+(dirty?saveBar():"");
   h+='<div class="card"><div class="row"><h2>Connection <span id="dstate">'+devState(dev)+'</span></h2><span class="row"><label><input type="checkbox" data-k="en"'+(+d.en?" checked":"")+'>Enabled</label><button class="danger" data-rmdev="1">Remove device</button></span></div><div class="fields">'+
     field("Display name",d.name,'maxlength="24" data-k="name"')+field("Payload device key",d.key,'maxlength="12" data-k="key"')+
     select("RS485 port",[[0,"RS485-1"],[1,"RS485-2"],[2,"RS485-3"]],d.ch,'data-k="ch"')+field("Slave ID",d.slave,'type="number" min="1" max="247" data-k="slave"')+
@@ -336,7 +344,53 @@ function devicesPage(){
       return '<tr><td><input type="checkbox" data-use="'+i+'"'+(+p[0]?" checked":"")+' aria-label="Use point"></td><td>'+esc(p[3]||p[2])+'<div class="muted small mono">'+esc(p[2])+'</div></td><td class="hide-s mono">'+(calc?"calculated":"FC0"+p[5]+" @ "+p[6])+'</td><td class="hide-s">'+esc(calc?M.calc[p[12]]:M.types[p[8]])+'</td><td data-v="'+esc(p[2])+'" data-u="'+esc(p[4])+'">'+esc(withUnit(dev,p[2],p[4]))+'</td><td class="act"><button data-edit="'+i+'">Edit</button> <button class="danger" data-del="'+i+'">Delete</button></td></tr>';
     }).join("")+"</tbody></table></div>";
   h+='<div class="card"><h2>Test a request</h2><p class="muted small">Reads once from this device\'s RS485 port with the settings above (saved or not). Functions 01 to 04 only; the CRC is added for you.</p><div class="row" style="flex-wrap:nowrap"><input id="hex" class="mono" maxlength="23" aria-label="Request bytes" value="'+esc(testHex===null?defaultHex(d):testHex)+'" style="margin:0"><button data-test="1">Send</button></div><div class="small mono" id="hexout">'+testOut+"</div></div>";
-  return h+(dirty?saveBar():"");
+  return h+inputsForm()+(dirty?saveBar():"");
+}
+
+/* ---------- board inputs ---------- */
+/* The logger's own terminals. Saved on their own, not with the Modbus table. */
+function ioAttr(i,f){return 'data-io="'+i+'" data-f="'+f+'" ';}
+function ioField(i,f,label,attr){return field(label,IO.ch[i][f],ioAttr(i,f)+(attr||""));}
+function ioSelect(i,f,label,list){return select(label,list,IO.ch[i][f],ioAttr(i,f));}
+function inputRow(c,i){
+  var analog=i<4,mode=+c.mode,num='type="number" step="any"';
+  var h="<fieldset><legend>"+IO_NAMES[i]+'</legend><div style="padding:4px 12px 10px"><div class="fields">'+
+    ioSelect(i,"mode","Mode",analog?[[0,"Off"],[1,"0-10 V"],[2,"4-20 mA"]]:[[0,"Off"],[1,"On / off"],[2,"Pulse counter"]]);
+  if(!mode)return h+"</div></div></fieldset>";
+  h+=ioField(i,"key","MQTT key",'maxlength="12"')+ioField(i,"label","Label",'maxlength="24"');
+  if(!analog)h+=ioSelect(i,"invert","Active when",[[0,"Signal applied"],[1,"No signal"]]);
+  if(analog||mode===2)h+=ioField(i,"unit","Unit",'maxlength="8"')+ioField(i,"dec","Decimals",'type="number" min="0" max="'+(analog?4:3)+'"');
+  if(analog)h+=ioField(i,"low",mode===2?"Value at 4 mA":"Value at 0 V",num)+ioField(i,"high",mode===2?"Value at 20 mA":"Value at 10 V",num);
+  if(analog&&mode===2)h+=ioField(i,"param","Shunt resistor (ohm)",num);
+  if(!analog&&mode===2)h+=ioField(i,"param","Pulses per unit",num);
+  h+='</div><p class="small">Now: <b data-iov="'+i+'">'+esc(inputValue(i))+"</b></p>";
+  if(!analog&&mode===2)h+='<div class="row" style="justify-content:flex-start"><input id="set'+i+'" type="number" min="0" step="any" placeholder="New total" aria-label="New total" style="width:170px;margin:0"><button data-ioset="'+i+'">Set counter</button></div>';
+  return h+"</div></fieldset>";
+}
+function inputsForm(){
+  if(!IO)return "";
+  return '<div class="card"><h2>Board inputs</h2><p class="muted small">The logger\'s own terminals, published as device <span class="mono">io</span>. Saved separately from the Modbus devices.</p>'+
+    IO.ch.map(inputRow).join("")+
+    '<div class="note">4-20 mA needs a shunt resistor from the input terminal to GND. A broken 4-20 mA loop sends no value. A counter misses pulses while the logger is off.</div>'+
+    '<p><button class="primary" data-iosave="1">Save inputs</button> <span class="small" id="iomsg">'+esc(ioMsg)+"</span></p></div>";
+}
+function ioNote(t){ioMsg=t;if($("iomsg"))$("iomsg").textContent=t;}
+function saveInputs(){
+  var body={ch:IO.ch.map(function(c){
+    var o=Object.assign({},c);
+    /* An empty box is refused, except on an input that is off. */
+    ["mode","invert","dec","low","high","param"].forEach(function(k){o[k]=o[k]===""?(+o.mode?null:0):Number(o[k]);});
+    return o;})};
+  ioNote("Saving...");
+  api("/api/io",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
+  .then(function(r){return r.json();}).then(function(j){ioDirty=false;ioMsg="Saved and applied";if(M)M.rev=j.rev;render();})
+  .catch(function(e){ioNote(e.message);});
+}
+function setCounter(n){
+  var v=$("set"+n).value;
+  if(ioDirty){alert("Save the inputs first.");return;}
+  if(v===""){alert("Type the new total first.");return;}
+  api("/api/io/counter",form({ch:n,value:v})).then(function(){ioNote("Counter set");setTimeout(poll,800);}).catch(fail);
 }
 
 /* ---------- test a request ---------- */
@@ -384,7 +438,7 @@ function runTest(button){
   .catch(function(e){if(dev===at)testShow(sent+note("bad",e.message));})
   .finally(function(){button.disabled=false;});
 }
-function saveBar(){return '<div class="save row" id="savebar"><span id="savemsg">Unsaved changes</span><span><button data-discard="1">Discard</button> <button class="primary" data-save="1">Validate, save and apply</button></span></div>';}
+function saveBar(){return '<div class="save row" id="savebar"><span id="savemsg">Unsaved device changes</span><span><button data-discard="1">Discard</button> <button class="primary" data-save="1">Validate, save and apply</button></span></div>';}
 function touched(){dirty=true;if(page()==="devices"&&!$("savebar"))$("view").insertAdjacentHTML("beforeend",saveBar());}
 
 /* point editor: a property sheet, like a SCADA tag configuration */
@@ -461,7 +515,7 @@ function scan(){
   }).catch(function(){box.textContent="Wi-Fi scan failed. Try again.";});
 }
 function restarting(){
-  dirty=false;edit=null;S=null;C=null;
+  dirty=ioDirty=false;edit=null;S=null;C=null;
   $("drawer").innerHTML="";
   $("view").innerHTML="<h1>Restarting...</h1><p>The gateway is restarting. This page reloads in 10 seconds.</p>";
   setTimeout(function(){location.reload();},10000);
@@ -521,6 +575,7 @@ function poll(){
     else if(p==="devices"&&M){
       if($("dstate"))$("dstate").innerHTML=devState(dev);
       document.querySelectorAll("[data-v]").forEach(function(el){el.textContent=withUnit(dev,el.dataset.v,el.dataset.u);});
+      document.querySelectorAll("[data-iov]").forEach(function(el){el.textContent=inputValue(+el.dataset.iov);});
     }
   }).catch(function(){}).finally(function(){busy=false;});
 }
@@ -549,6 +604,8 @@ document.addEventListener("click",function(e){
   else if(s.apply)applyPoint();
   else if(s.close){closeEditor(false);render();}
   else if(s.save)save();
+  else if(s.iosave)saveInputs();
+  else if(s.ioset!==undefined)setCounter(+s.ioset);
   else if(s.discard){if(confirm("Discard your changes?")){dirty=false;M=null;render();}}
   else if(s.scan)scan();
   else if(s.ssid!==undefined)$("ssid").value=s.ssid;
@@ -577,6 +634,10 @@ document.addEventListener("input",function(e){
     if(i===12){if(DERIVED.indexOf(+v)>=0){draft[5]=0;draft[7]=0;}else if(!+draft[5]){draft[5]=3;draft[7]=regsFor(draft[8]);}}
     if(i===8||i===12)drawer();else $("frame").textContent=frame();
   }
+  else if(el.dataset.io!==undefined){
+    IO.ch[el.dataset.io][el.dataset.f]=el.value;ioDirty=true;ioNote("Unsaved changes");
+    if(el.dataset.f==="mode")render();
+  }
   else if(el.dataset.k){M.devices[dev][el.dataset.k]=el.dataset.k==="en"?v:el.value;touched();}
   else if(el.dataset.use!==undefined){M.devices[dev].pts[el.dataset.use][0]=v;touched();}
 });
@@ -585,7 +646,7 @@ document.addEventListener("change",function(e){
   if(el.id==="tplfile"&&el.files[0]){uploadTemplate(el.files[0]);el.value="";}
 });
 window.addEventListener("hashchange",function(){closeEditor(false);render();poll();});
-window.addEventListener("beforeunload",function(e){if(dirty){e.preventDefault();e.returnValue="";}});
+window.addEventListener("beforeunload",function(e){if(dirty||ioDirty){e.preventDefault();e.returnValue="";}});
 function tick(){$("clock").textContent=now();if($("local"))$("local").textContent=now();}
 tick();setInterval(tick,1000);
 setInterval(poll,3000);

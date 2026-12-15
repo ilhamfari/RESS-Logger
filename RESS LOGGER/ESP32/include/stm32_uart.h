@@ -2,8 +2,9 @@
 
 #include <Arduino.h>
 #include "modbus_config.h"
+#include "io_config.h"
 
-enum class GenericValueType : uint8_t { NONE=0, U32, I32, FLOAT, TEXT };
+enum class GenericValueType : uint8_t { NONE=0, U32, I32, FLOAT, TEXT, FIXED };
 
 struct GenericPointTelemetry {
     bool valid;
@@ -13,6 +14,7 @@ struct GenericPointTelemetry {
         uint32_t u32;
         int32_t i32;
         float real;
+        double number;           // FIXED: counter totals keep every digit
         char text[33];
     } value;
 };
@@ -25,10 +27,14 @@ struct GenericDeviceTelemetry {
     uint16_t first_point;        // index into GenericTable::points
 };
 
+// The Modbus devices, then the board inputs ("io") in the last slot.
+constexpr uint8_t GENERIC_IO_SLOT = MODBUS_DEVICE_SLOTS;
+constexpr uint8_t GENERIC_SLOTS = MODBUS_DEVICE_SLOTS + 1;
+
 // All devices share one pool of values.
 struct GenericTable {
-    GenericDeviceTelemetry devices[MODBUS_DEVICE_SLOTS];
-    GenericPointTelemetry points[MODBUS_TOTAL_POINTS];
+    GenericDeviceTelemetry devices[GENERIC_SLOTS];
+    GenericPointTelemetry points[MODBUS_TOTAL_POINTS + IO_COUNT];
     uint16_t point_count;
 };
 
@@ -146,6 +152,10 @@ public:
     static bool sendGoodWeEnable(bool enabled);
     static bool sendInverterCommand(uint8_t action); // 0=off 1=on 2=restart
     static bool sendModbusConfig(const ModbusSystemConfig &config);
+    // The board input setup travels with every Modbus setup.
+    static void setInputs(const IoSystemConfig *inputs);
+    // Sets a pulse counter's total. False if the STM32 did not accept it.
+    static bool setCounter(uint8_t channel, double total);
     // One Modbus read on an RS485 port, for the web "Test a request" card. Waits
     // for the STM32. Returns false if it did not answer; otherwise ok tells
     // whether result holds the response bytes (hex) or an error name.

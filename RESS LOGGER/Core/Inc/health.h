@@ -27,7 +27,7 @@ typedef enum
     HC_EEPROM = 2,  /* E02xx: 01 no ACK, 02 config CRC bad, 03 write verify failed */
     HC_FLASH = 3,   /* E03xx: 01 JEDEC mismatch / no answer, 02 erase/write timeout */
     HC_SD = 4,      /* E04xx: 01 no card, 02 mount failed, 03 write failed */
-    HC_ADS = 5,     /* E05xx: 01 no ACK, 02 conversion timeout, 03 config mismatch */
+    HC_ADS = 5,     /* E05xx: 01 no answer, 04 4-20 mA out of range */
     HC_ETH = 6,     /* E06xx: 01 W5500 not found, 02 link down */
     HC_MB1 = 7,     /* E07xx: 01 timeout, 02 CRC, 03 exception, 04 offline */
     HC_MB2 = 8,     /* E08xx */

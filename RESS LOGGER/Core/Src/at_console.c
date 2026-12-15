@@ -2,6 +2,7 @@
 #include "i2c.h"
 #include "iwdg.h"
 #include "ads1115.h"
+#include "ress_sensors.h"
 #include "ds3231.h"
 #include "at24c256.h"
 #include "fatfs.h"
@@ -365,6 +366,7 @@ static void Cmd_Help(void)
     printf("  SDCOPY ALL -- copy all records held in flash to the SD card\r\n");
     printf("  ESPAUTO 0|1 -- automatic ESP32 reset off/on\r\n");
     printf("  INV    -- latest GoodWe inverter values\r\n");
+    printf("  IO     -- board analog and digital inputs\r\n");
     printf("  RELAY n s -- set relay n (1..2) to s (0/1)\r\n");
     printf("  LOG    -- record one row now\r\n");
     printf("  SETTIME YYYY-MM-DD HH:MM:SS -- set the clock in local time (normally from ESP32 NTP)\r\n");
@@ -444,6 +446,10 @@ static void Dispatch(char *line)
     {
         Health_Clear();
         printf("OK\r\n");
+    }
+    else if (strcmp(line, "IO") == 0)
+    {
+        RESS_IO_Print();
     }
     else if (strcmp(line, "METER") == 0)
     {

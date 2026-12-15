@@ -95,4 +95,31 @@ ctx.fetch = (url, opt) => { sent = [url, opt.body.toString()]; return new Promis
 ctx.document.querySelectorAll = (q) => { assert(q.includes("select[name]")); return [{ name: "tz", value: "480", checkValidity: () => true }]; };
 click({ settings: "1" });
 assert.deepStrictEqual(sent, ["/settings", "tz=480"]);
+// board inputs: the fields follow the mode, and numbers are posted as numbers
+const off = () => ({ mode: 0, invert: 0, dec: 0, key: "k", label: "l", unit: "", low: 0, high: 10, param: 250 });
+ctx.io = { ch: [0, 1, 2, 3, 4, 5].map(off) };
+run("IO=io;ioDirty=false;M=data;dev=0;render()");
+assert(view().includes("<h2>Board inputs</h2>") && !view().includes('data-f="key"'));
+const type = (io, f, value) => handlers.input({ target: { id: "", type: "text", value, dataset: { io: String(io), f } } });
+type(1, "mode", "2");
+assert(view().includes('data-io="1" data-f="param"') && view().includes("Value at 4 mA"));
+type(4, "mode", "2");
+assert(view().includes("Pulses per unit") && view().includes('data-ioset="4"'));
+type(1, "high", "16");
+type(4, "param", "");
+alerts.length = 0;
+click({ ioset: "4" });
+assert(alerts[0].includes("Save the inputs first"));
+let body = null;
+ctx.fetch = (url, opt) => { if (url === "/api/io") body = JSON.parse(opt.body); return new Promise(() => {}); };
+click({ iosave: "1" });
+assert.strictEqual(body.ch[1].mode, 2);
+assert.strictEqual(body.ch[1].high, 16);
+assert.strictEqual(body.ch[4].param, null);          // an empty box is refused by the gateway
+assert.strictEqual(body.ch[0].param, 250);
+
+// dashboard: every input in use, "-" without a value
+ctx.status.io = [{ c: 0, k: "tank", n: "Tank", u: "%", v: 0 }, { c: 1, k: "press", n: "", u: "bar" }];
+const inputs = run("S=status; inputsCard()");
+assert(inputs.includes("<span>Tank</span><b>0 %</b>") && inputs.includes("<span>press</span><b>-</b>"));
 console.log("web page checks ok");
