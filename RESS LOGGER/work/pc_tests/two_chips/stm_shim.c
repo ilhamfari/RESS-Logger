@@ -10,6 +10,7 @@
 #include "w25q16.h"
 #include "health.h"
 #include "ress_sensors.h"
+#include "eth_bridge.h"
 
 #define CHECK(c) do { if (!(c)) { printf("FAIL stm line %d: %s\n", __LINE__, #c); exit(1); } } while (0)
 
@@ -17,6 +18,8 @@
 void link_to_esp(const uint8_t *d, size_t n);
 
 int hiwdg;
+volatile uint8_t g_trace_ring[24];
+volatile uint8_t g_trace_pos;
 SPI_HandleTypeDef hspi3;
 I2C_HandleTypeDef hi2c1;
 static UART_HandleTypeDef s_uart = { { 115200 }, 0 };
@@ -262,4 +265,64 @@ void stm_erase_backups(void)
     {
         if (memcmp(&s_eeprom_data[addr], "RBKP", 4) == 0) memset(&s_eeprom_data[addr], 0xFF, 64);
     }
+}
+
+/* ---- Ethernet frames: the module itself is tested in pc_tests/ethernet ---- */
+static Eth_Config_t s_eth_cfg;
+static size_t FakeEthGet(char *p, size_t n)
+{
+    int w = snprintf(p, n, "ETH,3,1,0,%u,192.168.1.77,255.255.255.0,192.168.1.1,8.8.8.8,%u.%u.%u.%u,255.255.255.0,%u.%u.%u.%u,%u.%u.%u.%u,02520A0B0C0D",
+                     s_eth_cfg.mode, s_eth_cfg.ip[0], s_eth_cfg.ip[1], s_eth_cfg.ip[2], s_eth_cfg.ip[3],
+                     s_eth_cfg.gw[0], s_eth_cfg.gw[1], s_eth_cfg.gw[2], s_eth_cfg.gw[3],
+                     s_eth_cfg.dns[0], s_eth_cfg.dns[1], s_eth_cfg.dns[2], s_eth_cfg.dns[3]);
+    return w > 0 ? (size_t)w : 0U;
+}
+static bool FakeEthSet(const Eth_Config_t *c, const char **why)
+{
+    if (c->mode == 1 && c->ip[0] == 0U) { *why = "address is not usable"; return false; }
+    s_eth_cfg = *c;
+    return true;
+}
+/* The cable: frames the ESP32 wants sent are kept here. */
+static unsigned s_wire_count, s_wire_len;
+static uint8_t s_wire_last[1536];
+static int s_wire_ok = 1;
+static bool FakeWire(const uint8_t *f, uint16_t n)
+{
+    if (!s_wire_ok) return false;
+    s_wire_count++; s_wire_len = n; memcpy(s_wire_last, f, n);
+    return true;
+}
+unsigned stm_wire_count(void) { return s_wire_count; }
+unsigned stm_wire_last(uint8_t *out) { memcpy(out, s_wire_last, s_wire_len); return s_wire_len; }
+void stm_wire_ok(int ok) { s_wire_ok = ok; }
+int stm_send_eth_frame(const uint8_t *f, uint16_t n) { return ESP_Bridge_SendEthFrame(f, n); }
+int stm_bridge_active(void) { return EthBridge_Active(HAL_GetTick()); }
+void stm_bridge_time(uint32_t ms) { s_tick += ms; }
+int stm_bridge_mac(uint8_t *mac) { return EthBridge_GetMac(mac); }
+void stm_bridge_stats(unsigned *from_esp, unsigned *to_wire, unsigned *wire_fail, unsigned *bad)
+{
+    EthBridge_Stats_t *b = EthBridge_Stats();
+    *from_esp = b->from_esp; *to_wire = b->to_wire; *wire_fail = b->wire_fail; *bad = b->bad_frame;
+}
+static size_t FakeEthSuffix(char *p, size_t n) { int w = snprintf(p, n, ",3,192.168.1.77"); return w > 0 ? (size_t)w : 0U; }
+void stm_eth_hooks(int on)
+{
+    static const ESP_EthHooks_t h = { FakeEthGet, FakeEthSet, FakeEthSuffix, FakeWire };
+    ESP_Bridge_SetEthHooks(on ? &h : NULL);
+}
+void stm_send_stat(void) { (void)ESP_Bridge_SendStatAck(5, false, 0); }
+void stm_eth_last(unsigned *mode, unsigned char *ip, unsigned char *gw, unsigned char *dns)
+{
+    *mode = s_eth_cfg.mode;
+    memcpy(ip, s_eth_cfg.ip, 4); memcpy(gw, s_eth_cfg.gw, 4); memcpy(dns, s_eth_cfg.dns, 4);
+}
+
+/* What the STM32 console would print about the Wi-Fi: -1 nothing reported, else wifi_enabled. */
+int stm_net_wifi_on(char *ap_ip)
+{
+    const ESP_NetInfo_t *n = ESP_Bridge_NetInfo();
+    if (n == NULL) return -1;
+    if (ap_ip != NULL) strcpy(ap_ip, n->ap_ip);
+    return n->wifi_enabled ? 1 : 0;
 }

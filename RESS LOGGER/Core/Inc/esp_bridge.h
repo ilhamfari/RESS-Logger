@@ -42,6 +42,8 @@
 #include "ress_snapshot.h"
 #include "configurable_modbus.h"
 #include "esp_watch.h"
+#include "eth_config.h"
+#include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -67,6 +69,40 @@ typedef struct
 } ESP_Handlers_t;
 
 void ESP_Bridge_Init(UART_HandleTypeDef *huart, const ESP_Handlers_t *handlers);
+
+/** Ethernet, for the ESP32 web page. All three may be NULL (no Ethernet code).
+  *   get:          fills "ETH,<state>,..." (answer to $CMD,ETHGET), returns its length
+  *   set:          $CMD,ETHCFG,<mode>,<ip>,<mask>,<gw>,<dns>; false and a reason if refused
+  *   stat_suffix:  ",<state>,<ip>" appended to $ACK,STAT, returns its length
+  *   write_frame:  $NETF,TX: put an Ethernet frame from the ESP32 on the cable */
+typedef struct
+{
+    size_t (*get)(char *payload, size_t size);
+    bool (*set)(const Eth_Config_t *cfg, const char **why);
+    size_t (*stat_suffix)(char *text, size_t size);
+    bool (*write_frame)(const uint8_t *frame, uint16_t len);
+} ESP_EthHooks_t;
+
+void ESP_Bridge_SetEthHooks(const ESP_EthHooks_t *hooks);
+
+/** Bridge stage 2: one Ethernet frame from the cable to the ESP32, as $NETF,RX,<hex>.
+  * The ESP32 sends frames the other way as $NETF,TX,<hex> and announces its MAC address with
+  * $CMD,NETMAC,<12 hex digits> in every heartbeat. Blocks up to 70 ms for a long frame. */
+bool ESP_Bridge_SendEthFrame(const uint8_t *frame, uint16_t len);
+
+/** What the ESP32 reports about its links ($STAT,NET,..., sent with the heartbeat). */
+typedef struct
+{
+    bool wifi_enabled;       /* false: the user switched the connection to the router off */
+    bool wifi_up;
+    bool mqtt;
+    char wifi_ip[16];
+    char ap_ip[16];          /* the setup Wi-Fi */
+    char lte[12];
+} ESP_NetInfo_t;
+
+/** The latest report, or NULL if there is none from the last 35 s. */
+const ESP_NetInfo_t *ESP_Bridge_NetInfo(void);
 
 /** Main-loop hook: assemble received bytes into frames and dispatch them. */
 void ESP_Bridge_Process(void);

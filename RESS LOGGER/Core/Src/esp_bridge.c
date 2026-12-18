@@ -6,11 +6,15 @@
 #include "ress_sensors.h"
 #include "ress_config.h"
 #include "settings_store.h"
+#include "trace.h"
+#include "eth_bridge.h"
 #include <stdlib.h>
 #include <string.h>
 
-#define RX_RING_SIZE   1024U  /* power of 2 */
-#define LINE_MAX_LEN   256U
+/* The ring must hold what arrives while a long frame is being sent (a full Ethernet frame
+ * takes 66 ms at 460800 baud, 3 KB of input): 8 KB is 180 ms. */
+#define RX_RING_SIZE   8192U  /* power of 2 */
+#define LINE_MAX_LEN   3200U  /* a whole Ethernet frame as hex text, plus the framing */
 #define TX_BUF_SIZE    320U
 
 static UART_HandleTypeDef  *s_huart;
@@ -27,6 +31,9 @@ static uint16_t s_line_len;
 static bool     s_in_frame;
 
 static char     s_tx[TX_BUF_SIZE];
+static ESP_EthHooks_t s_eth;
+static ESP_NetInfo_t s_net;
+static uint32_t s_net_tick;         /* 0 = nothing received */
 
 /* ------------------------------------------------------------------------- */
 /* Checksum / framing                                                         */
@@ -68,6 +75,51 @@ static bool SendFrame(const char *payload)
         strncmp(payload, "ACK,BKDAT", 9) != 0)
         RESS_LOG("ESP", "TX %.*s", n - 2, s_tx);
     return true;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Ethernet frames for the ESP32 (bridge stage 2)                             */
+/* ------------------------------------------------------------------------- */
+
+static char    s_netf[2U * ETH_BRIDGE_MAX_FRAME + 32U];
+static uint8_t s_netf_in[ETH_BRIDGE_MAX_FRAME];
+
+/* $NETF,RX,<frame as hex>*XX: one frame from the cable to the ESP32. Not logged: there can be many. */
+bool ESP_Bridge_SendEthFrame(const uint8_t *frame, uint16_t len)
+{
+    if (s_huart == NULL || len < ETH_BRIDGE_MIN_FRAME || len > ETH_BRIDGE_MAX_FRAME) return false;
+
+    memcpy(s_netf, "$NETF,RX,", 9U);
+    EthBridge_BytesToHex(frame, len, &s_netf[9]);
+    size_t n = 9U + 2U * (size_t)len;
+    uint8_t sum = Xor(&s_netf[1], n - 1U);
+    n += (size_t)snprintf(&s_netf[n], 8U, "*%02X\r\n", (unsigned)sum);
+
+    /* 46 characters per millisecond at 460800 baud; a long frame must not run into the limit. */
+    HAL_IWDG_Refresh(&hiwdg);
+    return HAL_UART_Transmit(s_huart, (uint8_t *)s_netf, (uint16_t)n, 100U + (uint32_t)(n / 30U)) == HAL_OK;
+}
+
+/* $NETF,TX,<frame as hex>: the ESP32 wants this frame on the cable. */
+static void HandleNetFrame(const char *hex)
+{
+    EthBridge_Stats_t *b = EthBridge_Stats();
+    int n = EthBridge_HexToBytes(hex, s_netf_in, sizeof(s_netf_in));
+    if (n < (int)ETH_BRIDGE_MIN_FRAME)
+    {
+        b->bad_frame++;
+        return;
+    }
+    b->from_esp++;
+    if (s_eth.write_frame != NULL && s_eth.write_frame(s_netf_in, (uint16_t)n)) b->to_wire++;
+    else b->wire_fail++;
+}
+
+/* $CMD,NETMAC,<12 hex digits>: the MAC address the ESP32 uses on the cable. Every heartbeat. */
+static void HandleNetMac(const char *hex)
+{
+    uint8_t mac[6];
+    if (EthBridge_HexToBytes(hex, mac, sizeof(mac)) == 6) EthBridge_SetMac(mac, HAL_GetTick());
 }
 
 /* ------------------------------------------------------------------------- */
@@ -283,6 +335,62 @@ static void HandleBackup(char *tok[], size_t nt)
     SendFrame(reply);
 }
 
+const ESP_NetInfo_t *ESP_Bridge_NetInfo(void)
+{
+    /* signed: the stamp is "now | 1", which can be one tick ahead */
+    if (s_net_tick == 0U || (int32_t)(HAL_GetTick() - s_net_tick) > 35000L) return NULL;
+    return &s_net;
+}
+
+void ESP_Bridge_SetEthHooks(const ESP_EthHooks_t *hooks)
+{
+    memset(&s_eth, 0, sizeof(s_eth));
+    if (hooks != NULL) s_eth = *hooks;
+}
+
+/* "a.b.c.d" -> 4 bytes. False for anything else. */
+static bool ParseIp(const char *text, uint8_t ip[4])
+{
+    for (uint8_t i = 0U; i < 4U; i++)
+    {
+        char *end = NULL;
+        unsigned long v = strtoul(text, &end, 10);
+        if (end == text || v > 255UL || (i < 3U && *end != '.') || (i == 3U && *end != '\0')) return false;
+        ip[i] = (uint8_t)v;
+        text = end + 1;
+    }
+    return true;
+}
+
+/* CMD,ETHGET -> ETH,...   CMD,ETHCFG,<mode>,<ip>,<mask>,<gw>,<dns> -> ACK,ETHCFG | ERR,ETHCFG,<reason> */
+static void HandleEthernet(char *tok[], size_t nt)
+{
+    char payload[220];
+    if (strcmp(tok[1], "ETHGET") == 0)
+    {
+        if (s_eth.get != NULL && s_eth.get(payload, sizeof(payload)) > 0U) SendFrame(payload);
+        else SendFrame("ERR,ETHGET");
+        return;
+    }
+    Eth_Config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    const char *why = "bad frame";
+    bool ok = nt >= 7U && s_eth.set != NULL;
+    if (ok)
+    {
+        cfg.mode = (uint8_t)strtoul(tok[2], NULL, 10);
+        ok = ParseIp(tok[3], cfg.ip) && ParseIp(tok[4], cfg.mask) && ParseIp(tok[5], cfg.gw) &&
+             ParseIp(tok[6], cfg.dns);
+    }
+    if (ok) ok = s_eth.set(&cfg, &why);
+    if (ok) SendFrame("ACK,ETHCFG");
+    else
+    {
+        snprintf(payload, sizeof(payload), "ERR,ETHCFG,%s", why);
+        SendFrame(payload);
+    }
+}
+
 /* CMD,CFGINFO -> CFGR,INFO,<revision>,<points>  (revision 0: no setup stored) */
 static void SendConfigInfo(void)
 {
@@ -371,6 +479,17 @@ static void HandleStatus(char *line)
         *comma = '\0';
         p = comma + 1;
     }
+    if (nt >= 8U && strcmp(tok[1], "NET") == 0)
+    {
+        s_net.wifi_enabled = atoi(tok[2]) != 0;
+        s_net.wifi_up = atoi(tok[3]) != 0;
+        snprintf(s_net.wifi_ip, sizeof(s_net.wifi_ip), "%s", tok[4]);
+        snprintf(s_net.ap_ip, sizeof(s_net.ap_ip), "%s", tok[5]);
+        s_net.mqtt = atoi(tok[6]) != 0;
+        snprintf(s_net.lte, sizeof(s_net.lte), "%s", tok[7]);
+        s_net_tick = HAL_GetTick() | 1U;
+        return;
+    }
     if (nt < 13U || strcmp(tok[1], "ESP") != 0 || s_h.on_stat == NULL) return;
 
     EspStatus_t st;
@@ -397,7 +516,7 @@ static void HandleFrame(char *line)
     char *star = strrchr(line, '*');
     if (star == NULL || strlen(star) != 3U)
     {
-        RESS_LOG("ESP", "RX bad frame (no checksum): %s", line);
+        RESS_LOG("ESP", "RX bad frame (no checksum): %.60s", line);
         return;
     }
 
@@ -406,7 +525,7 @@ static void HandleFrame(char *line)
     rx_sum = (unsigned)strtoul(star + 1, &endp, 16);
     if (endp == NULL || *endp != '\0')
     {
-        RESS_LOG("ESP", "RX bad checksum text: %s", line);
+        RESS_LOG("ESP", "RX bad checksum text: %.60s", line);
         return;
     }
 
@@ -415,10 +534,22 @@ static void HandleFrame(char *line)
     if (calc != (uint8_t)rx_sum)
     {
         RESS_LOG("ESP", "RX checksum MISMATCH (got %02X, calc %02X): %.*s", rx_sum, (unsigned)calc,
-                 (int)plen, line);
+                 (int)(plen > 60U ? 60U : plen), line);
         return;
     }
     *star = '\0';
+
+    /* The network frames come first and are never logged. */
+    if (strncmp(line, "NETF,TX,", 8) == 0)
+    {
+        HandleNetFrame(line + 8);
+        return;
+    }
+    if (strncmp(line, "CMD,NETMAC,", 11) == 0)
+    {
+        HandleNetMac(line + 11);
+        return;
+    }
 
     if (strcmp(line, "REQ,LIVE") == 0)
     {
@@ -449,6 +580,14 @@ static void HandleFrame(char *line)
         p = comma + 1;
     }
 
+    Trace_Mark(TR_FRAME_IN);
+    if (nt >= 2U && strcmp(tok[0], "CMD") == 0)
+    {
+        if (strncmp(tok[1], "BK", 2) == 0) Trace_Mark(TR_FRAME_BACKUP);
+        else if (strncmp(tok[1], "CFG", 3) == 0 || strcmp(tok[1], "IOGET") == 0) Trace_Mark(TR_FRAME_CONFIG);
+        else if (strncmp(tok[1], "ETH", 3) == 0) Trace_Mark(TR_FRAME_ETH);
+        else Trace_Mark(TR_FRAME_OTHER);
+    }
     if (strcmp(tok[0], "CMD") == 0 && nt >= 3U && strcmp(tok[1], "CFGBEGIN") == 0)
     {
         uint32_t rev = (uint32_t)strtoul(tok[2], NULL, 10);
@@ -527,6 +666,11 @@ static void HandleFrame(char *line)
               strcmp(tok[1], "BKRD") == 0))
     {
         HandleBackup(tok, nt);
+    }
+    else if (strcmp(tok[0], "CMD") == 0 && nt >= 2U &&
+             (strcmp(tok[1], "ETHGET") == 0 || strcmp(tok[1], "ETHCFG") == 0))
+    {
+        HandleEthernet(tok, nt);
     }
     else if (strcmp(tok[0], "CMD") == 0 && nt >= 2U && strcmp(tok[1], "CFGINFO") == 0)
     {
@@ -662,6 +806,7 @@ static void HandleFrame(char *line)
 
 void ESP_Bridge_Process(void)
 {
+    EthBridge_Stats()->uart_lost = s_overflow;
     while (s_tail != s_head)
     {
         char c = (char)s_ring[s_tail];
@@ -709,10 +854,15 @@ bool ESP_Bridge_SendReqTime(void)
 
 bool ESP_Bridge_SendStatAck(uint32_t revision, bool data_waiting, uint32_t resets)
 {
-    char payload[48];
+    char payload[96];
     if (s_huart == NULL) return false;
-    snprintf(payload, sizeof(payload), "ACK,STAT,%lu,%u,%lu", (unsigned long)revision,
-             data_waiting ? 1U : 0U, (unsigned long)resets);
+    int n = snprintf(payload, sizeof(payload), "ACK,STAT,%lu,%u,%lu", (unsigned long)revision,
+                     data_waiting ? 1U : 0U, (unsigned long)resets);
+    /* Ethernet state at the end: an ESP32 that does not know it ignores the extra fields. */
+    if (s_eth.stat_suffix != NULL && n > 0 && (size_t)n < sizeof(payload))
+    {
+        (void)s_eth.stat_suffix(&payload[n], sizeof(payload) - (size_t)n);
+    }
     s_quiet = true;
     bool ok = SendFrame(payload);
     s_quiet = false;

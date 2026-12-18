@@ -833,7 +833,14 @@ uint8_t DHCP_run(void) {
 #ifdef _DHCP_DEBUG_
             printf("> Receive DHCP_ACK\r\n");
 #endif
+            /* RESS: the lease probe below blocks for the W5500 ARP timeout (about 1 s) and, on a
+             * conflict, waits for a timer that only the caller advances. Both stall a main loop
+             * with a 0.5 s watchdog (the STM32 restarted right after every lease). Skipped. */
+#ifdef DHCP_PROBE_LEASED_IP
             if (check_DHCP_leasedIP()) {
+#else
+            if (1) {
+#endif
                 // Network info assignment from DHCP
                 dhcp_ip_assign();
                 reset_DHCP_timeout();

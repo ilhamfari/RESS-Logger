@@ -1,5 +1,6 @@
 /* The ESP32 side plus the checks. Both chips are joined byte for byte. */
 #include <deque>
+#include <vector>
 #include <Arduino.h>
 #include <LittleFS.h>
 #include <ArduinoJson.h>
@@ -11,6 +12,7 @@
 #include "backup_blob.h"
 #include "restore.h"
 #include "restore_logic.h"
+#include "eth_frames.h"
 
 #define CHECK(c) do { if (!(c)) { printf("FAIL esp line %d: %s\n", __LINE__, #c); exit(1); } } while (0)
 
@@ -33,6 +35,18 @@ void stm_erase_eeprom(void);
 uint32_t stm_setup_hash(void);
 void stm_store(void);
 void stm_erase_backups(void);
+void stm_eth_hooks(int on);
+void stm_send_stat(void);
+int stm_net_wifi_on(char *ap_ip);
+void stm_eth_last(unsigned *mode, unsigned char *ip, unsigned char *gw, unsigned char *dns);
+unsigned stm_wire_count(void);
+unsigned stm_wire_last(uint8_t *out);
+void stm_wire_ok(int ok);
+int stm_send_eth_frame(const uint8_t *f, uint16_t n);
+int stm_bridge_active(void);
+void stm_bridge_time(uint32_t ms);
+int stm_bridge_mac(uint8_t *mac);
+void stm_bridge_stats(unsigned *from_esp, unsigned *to_wire, unsigned *wire_fail, unsigned *bad);
 }
 
 FakeConsole Serial;
@@ -351,6 +365,12 @@ static void SetUserSettings(SystemConfig &c)
     strlcpy(c.apn, "internet.example", sizeof(c.apn));
     strlcpy(c.apn_user, "apnuser", sizeof(c.apn_user));
     strlcpy(c.apn_pass, "apn,pass", sizeof(c.apn_pass));
+    c.wifi_enabled = false;
+    c.eth_mode = 1;
+    strlcpy(c.eth_ip, "192.168.1.50", sizeof(c.eth_ip));
+    strlcpy(c.eth_mask, "255.255.255.0", sizeof(c.eth_mask));
+    strlcpy(c.eth_gw, "192.168.1.1", sizeof(c.eth_gw));
+    strlcpy(c.eth_dns, "8.8.4.4", sizeof(c.eth_dns));
     c.revision = 3;
 }
 
@@ -364,6 +384,9 @@ static void SameSettings(const SystemConfig &a, const SystemConfig &b)
     CHECK(strcmp(a.topic_telemetry, b.topic_telemetry) == 0 && strcmp(a.topic_status, b.topic_status) == 0);
     CHECK(strcmp(a.topic_cmd, b.topic_cmd) == 0 && strcmp(a.ota_manifest_url, b.ota_manifest_url) == 0);
     CHECK(a.link_mode == b.link_mode && a.apn_auto == b.apn_auto && a.apn_auth == b.apn_auth);
+    CHECK(a.wifi_enabled == b.wifi_enabled);
+    CHECK(a.eth_mode == b.eth_mode && strcmp(a.eth_ip, b.eth_ip) == 0 && strcmp(a.eth_mask, b.eth_mask) == 0);
+    CHECK(strcmp(a.eth_gw, b.eth_gw) == 0 && strcmp(a.eth_dns, b.eth_dns) == 0);
     CHECK(strcmp(a.apn, b.apn) == 0 && strcmp(a.apn_user, b.apn_user) == 0 && strcmp(a.apn_pass, b.apn_pass) == 0);
 }
 
@@ -495,6 +518,23 @@ static void Blobs()
     SameSettings(b, untouched);
     CHECK(!BackupBlob::parseNet(buf, 3, b));
 
+    /* a copy made before the Ethernet address existed has no such tags: DHCP stays */
+    const size_t eth_tags = (3 + 1) + (3 + strlen(a.eth_ip)) + (3 + strlen(a.eth_mask)) +
+                            (3 + strlen(a.eth_gw)) + (3 + strlen(a.eth_dns));
+    NVSConfigManager::resetDefaults(b);
+    CHECK(BackupBlob::parseNet(buf, n - eth_tags, b));
+    CHECK(b.eth_mode == 0 && b.eth_ip[0] == '\0' && !b.wifi_enabled);
+    /* a copy made before "Wi-Fi off" existed has no such tag either: Wi-Fi stays on */
+    NVSConfigManager::resetDefaults(b);
+    CHECK(b.wifi_enabled && BackupBlob::parseNet(buf, n - eth_tags - 4, b) && b.wifi_enabled);
+    /* a bad mode in the copy is refused as a whole */
+    static uint8_t bad[BackupBlob::NET_MAX];
+    memcpy(bad, buf, n);
+    for (size_t i = 4; i + 4 < n; i++)            /* find the mode tag (tag 21, length 1, value 1) */
+        if (bad[i] == 21 && bad[i + 1] == 1 && bad[i + 2] == 0 && bad[i + 3] == 1) { bad[i + 3] = 9; break; }
+    NVSConfigManager::resetDefaults(b);
+    CHECK(!BackupBlob::parseNet(bad, n, b));
+
     /* names must belong to this table and revision */
     static ModbusSystemConfig m1, m2;
     static IoSystemConfig i1, i2;
@@ -558,6 +598,7 @@ static void Replacement()
     CHECK(fresh_setup.revision == 2);
     Restore::syncSettings(fresh);
     SameSettings(fresh, user);
+    CHECK(!fresh.wifi_enabled);                          /* "Wi-Fi off" is part of the backup */
     CHECK(fresh.revision == 3 && Restore::settingsTrusted() && !Restore::restartRequested());
     Restore::syncSetup(fresh_setup, fresh_io);
     SameSetup(fresh_setup, setup, true);
@@ -761,6 +802,233 @@ static void FirstUseAndUpgrade()
     printf("...and when it is replaced afterwards, everything comes back\n");
 }
 
+/* Ethernet on the STM32, seen from the ESP32: the status in the heartbeat answer and the setting. */
+/* The ESP32 tells the STM32 console which links it has ($STAT,NET,...). */
+static void LinkReport()
+{
+    s_mute = false;
+    CHECK(stm_net_wifi_on(nullptr) == -1);                   /* nothing yet */
+    STM32UARTBridge::sendStatus("STAT,NET,0,0,0.0.0.0,192.168.4.1,0,off");
+    pump();
+    char ip[16] = "";
+    CHECK(stm_net_wifi_on(ip) == 0 && strcmp(ip, "192.168.4.1") == 0);
+    STM32UARTBridge::sendStatus("STAT,NET,1,1,192.168.1.20,192.168.4.1,1,ready");
+    pump();
+    CHECK(stm_net_wifi_on(ip) == 1 && strcmp(ip, "192.168.4.1") == 0);
+    printf("link report from the ESP32 reaches the STM32 console\n");
+}
+
+/* Ethernet frames through the UART, both ways (bridge stage 2). */
+static std::vector<std::vector<uint8_t>> s_net_got;
+static void NetHandler(const uint8_t *f, size_t n) { s_net_got.emplace_back(f, f + n); }
+
+static std::vector<uint8_t> MakeFrame(const uint8_t *dst, size_t n, uint8_t seed)
+{
+    std::vector<uint8_t> f(n);
+    for (size_t i = 0; i < n; i++) f[i] = (uint8_t)(seed + i * 7);
+    memcpy(&f[0], dst, 6);
+    return f;
+}
+
+static void NetFrames()
+{
+    s_mute = false;
+    stm_eth_hooks(1);
+    static const uint8_t mac[6] = {0x24, 0x6F, 0x28, 0x11, 0x22, 0x33}, other[6] = {2, 0x52, 1, 2, 3, 4};
+    EthFrames::setMac(mac);
+    EthFrames::setHandler(NetHandler);
+    EthFrames::resetStats();
+    uint8_t seen[6];
+
+    /* the STM32 knows the MAC address only after the heartbeat */
+    CHECK(!stm_bridge_active() && !stm_bridge_mac(seen));
+    EthFrames::heartbeat();
+    pump();
+    CHECK(stm_bridge_active() && stm_bridge_mac(seen) && memcmp(seen, mac, 6) == 0);
+    EthFrames::setEnabled(false);
+    stm_bridge_time(36000);                                  /* silent for 35 s: the bridge is off again */
+    EthFrames::heartbeat();                                  /* switched off: nothing is sent */
+    pump();
+    CHECK(!stm_bridge_active());
+    EthFrames::setEnabled(true);
+    EthFrames::heartbeat();
+    pump();
+    CHECK(stm_bridge_active());
+
+    /* cable -> ESP32: the shortest, a typical and the longest frame */
+    const size_t sizes[] = {14, 60, 342, 1514};
+    for (size_t n : sizes)
+    {
+        std::vector<uint8_t> f = MakeFrame(mac, n, (uint8_t)n);
+        CHECK(stm_send_eth_frame(f.data(), (uint16_t)n));
+        STM32UARTBridge::process();
+        CHECK(!s_net_got.empty() && s_net_got.back() == f);
+    }
+    CHECK(s_net_got.size() == 4 && EthFrames::stats().from_wire == 4 && EthFrames::stats().unicast == 4);
+    CHECK(EthFrames::stats().bytes == 14 + 60 + 342 + 1514);
+    std::vector<uint8_t> small(13, 0), big(1515, 0);
+    CHECK(!stm_send_eth_frame(small.data(), 13) && !stm_send_eth_frame(big.data(), 1515));    /* refused by the STM32 */
+
+    /* ESP32 -> cable */
+    unsigned wired = stm_wire_count();
+    for (size_t n : sizes)
+    {
+        std::vector<uint8_t> f = MakeFrame(other, n, (uint8_t)(n + 1));
+        CHECK(EthFrames::send(f.data(), n));
+        pump();
+        uint8_t back[1536];
+        CHECK(stm_wire_count() == ++wired && stm_wire_last(back) == n && memcmp(back, f.data(), n) == 0);
+    }
+    CHECK(EthFrames::stats().to_wire == 4);
+    CHECK(!EthFrames::send(small.data(), 13) && !EthFrames::send(big.data(), 1515) && EthFrames::stats().to_wire_failed == 2);
+
+    /* the chip cannot send: counted, and the next frame still goes */
+    stm_wire_ok(0);
+    std::vector<uint8_t> f = MakeFrame(other, 100, 9);
+    CHECK(EthFrames::send(f.data(), f.size()));
+    pump();
+    unsigned from_esp, to_wire, wire_fail, bad;
+    stm_bridge_stats(&from_esp, &to_wire, &wire_fail, &bad);
+    CHECK(from_esp == 5 && to_wire == 4 && wire_fail == 1 && bad == 0);
+    stm_wire_ok(1);
+    CHECK(EthFrames::send(f.data(), f.size()));
+    pump();
+    CHECK(stm_wire_count() == wired + 1);
+
+    /* broken hex with a correct checksum, and a wrong checksum: neither reaches the cable */
+    auto raw = [](const char *payload, bool good)
+    {
+        char line[200];
+        snprintf(line, sizeof(line), "$%s*%02X\r\n", payload, STM32UARTBridge::calcChecksum(payload) ^ (good ? 0 : 0x5A));
+        Serial1.write((const uint8_t *)line, strlen(line));
+        pump();
+    };
+    raw("NETF,TX,0011223344556677889900AABBCCDDEEFFZZ", true);
+    raw("NETF,TX,0011223344556677889900AABBCCDDEEFF00", false);
+    raw("NETF,TX,001122", true);                              /* shorter than a header */
+    stm_bridge_stats(&from_esp, &to_wire, &wire_fail, &bad);
+    CHECK(bad == 2 && to_wire == 5 && wire_fail == 1);
+
+    /* the console test: our request goes on the cable, and the router's answer comes back */
+    const uint8_t gw[4] = {192, 168, 1, 1};
+    wired = stm_wire_count();
+    CHECK(EthFrames::probe(gw));
+    pump();
+    uint8_t arp[1536];
+    CHECK(stm_wire_count() == wired + 1 && stm_wire_last(arp) == 42);
+    static const uint8_t bc[6] = {255, 255, 255, 255, 255, 255};
+    CHECK(memcmp(arp, bc, 6) == 0 && memcmp(arp + 6, mac, 6) == 0 && arp[12] == 8 && arp[13] == 6);
+    CHECK(arp[21] == 1 && memcmp(arp + 22, mac, 6) == 0 && memcmp(arp + 28, "\0\0\0\0", 4) == 0 && memcmp(arp + 38, gw, 4) == 0);
+    CHECK(EthFrames::stats().probes == 1 && EthFrames::stats().probe_replies == 0);
+    uint8_t reply[60] = {0};
+    memcpy(reply, mac, 6);                                    /* the router answers to our MAC */
+    memcpy(reply + 6, other, 6);
+    reply[12] = 8; reply[13] = 6; reply[15] = 1; reply[16] = 8; reply[18] = 6; reply[19] = 4; reply[21] = 2;
+    memcpy(reply + 22, other, 6); memcpy(reply + 28, gw, 4); memcpy(reply + 32, mac, 6);
+    CHECK(stm_send_eth_frame(reply, sizeof(reply)));
+    STM32UARTBridge::process();
+    CHECK(EthFrames::stats().probe_replies == 1 && EthFrames::stats().arp == 1);
+
+    /* an answer from another address is not ours */
+    EthFrames::probe(gw);
+    reply[28] = 10;
+    CHECK(stm_send_eth_frame(reply, sizeof(reply)));
+    STM32UARTBridge::process();
+    CHECK(EthFrames::stats().probe_replies == 1);
+
+    /* DHCP test: our request goes on the cable; an offer addressed to our MAC, or by broadcast, is recognised */
+    for (int variant = 0; variant < 2; variant++)
+    {
+        pump();
+        wired = stm_wire_count();
+        CHECK(EthFrames::dhcpDiscover(variant == 1));
+        pump();
+        uint8_t d[1536];
+        CHECK(stm_wire_count() == wired + 1 && stm_wire_last(d) == 342);
+        CHECK(memcmp(d, bc, 6) == 0 && memcmp(d + 6, mac, 6) == 0 && d[12] == 8 && d[13] == 0);
+        uint32_t sum = 0;
+        for (int i = 14; i < 34; i += 2) sum += (uint32_t)((d[i] << 8) | d[i + 1]);
+        while (sum >> 16) sum = (sum & 0xFFFF) + (sum >> 16);
+        CHECK(sum == 0xFFFF);                                    /* the IP header checksum is right */
+        CHECK(d[14] == 0x45 && d[23] == 17 && d[34 + 1] == 68 && d[34 + 3] == 67);
+        CHECK(((d[16] << 8) | d[17]) == 342 - 14 && ((d[38] << 8) | d[39]) == 342 - 34);
+        {   /* the UDP checksum, with the pseudo header, adds up */
+            uint32_t u = 0xFFFF + 0xFFFF + 17 + (uint32_t)(342 - 34);
+            for (int i = 34; i + 1 < 342; i += 2) u += (uint32_t)((d[i] << 8) | d[i + 1]);
+            if ((342 - 34) & 1) u += (uint32_t)(d[342 - 1] << 8);
+            while (u >> 16) u = (u & 0xFFFF) + (u >> 16);
+            CHECK(u == 0xFFFF);
+        }
+        CHECK(d[42 + 243] == 61 && d[42 + 245] == 1 && memcmp(d + 42 + 246, mac, 6) == 0);
+        CHECK(d[42] == 1 && memcmp(d + 42 + 28, mac, 6) == 0 && d[42 + 236] == 0x63 && d[42 + 240] == 53 && d[42 + 242] == 1);
+        CHECK((d[42 + 10] == 0x80) == (variant == 1));
+        uint8_t offer[342];
+        memset(offer, 0, sizeof(offer));
+        memcpy(offer, variant == 1 ? bc : mac, 6);
+        memcpy(offer + 6, other, 6);
+        offer[12] = 8; offer[13] = 0; offer[14] = 0x45; offer[23] = 17;
+        offer[26] = 192; offer[27] = 168; offer[28] = 1; offer[29] = 1;           /* from the router */
+        offer[34 + 1] = 67; offer[34 + 3] = 68;
+        memcpy(offer + 42, d + 42, 8); offer[42] = 2;                             /* reply, same xid */
+        offer[42 + 16] = 192; offer[42 + 17] = 168; offer[42 + 18] = 1; offer[42 + 19] = 99 + variant;
+        memcpy(offer + 42 + 28, mac, 6);
+        unsigned before_offers = EthFrames::stats().dhcp_offers;
+        CHECK(stm_send_eth_frame(offer, sizeof(offer)));
+        STM32UARTBridge::process();
+        const EthFrames::Stats &st = EthFrames::stats();
+        CHECK(st.dhcp_offers == before_offers + 1 && st.to_us_unicast_dhcp == (unsigned)(variant == 0 ? 1 : 1));
+        CHECK(st.offer_ip[3] == 99 + variant && st.offer_server[3] == 1 && st.dhcp_sent == (unsigned)(variant + 1));
+        /* the same offer again, or one for another request, does not count twice */
+        CHECK(stm_send_eth_frame(offer, sizeof(offer)));
+        STM32UARTBridge::process();
+        CHECK(EthFrames::stats().dhcp_offers == before_offers + 1);
+    }
+
+    /* a damaged frame from the STM32 is counted as bad, not passed on */
+    size_t got = s_net_got.size();
+    char line[64];
+    const char *payload = "NETF,RX,00";
+    snprintf(line, sizeof(line), "$%s*%02X\r\n", payload, STM32UARTBridge::calcChecksum(payload));
+    for (size_t i = 0; line[i]; i++) to_esp.push_back((uint8_t)line[i]);
+    STM32UARTBridge::process();
+    CHECK(EthFrames::stats().bad == 1 && s_net_got.size() == got);
+
+    EthFrames::setHandler(nullptr);
+    printf("Ethernet frames cross the UART both ways: 14 to 1514 bytes, bad ones refused, probe answered\n");
+}
+
+static void EthernetFrames()
+{
+    s_mute = false;
+    stm_eth_hooks(1);
+    uint8_t state = 99;
+    char ip[16] = "";
+    stm_send_stat();
+    STM32UARTBridge::process();
+    CHECK(STM32UARTBridge::ethernetLive(state, ip) && state == 3 && strcmp(ip, "192.168.1.77") == 0);
+
+    STM32UARTBridge::EthernetStatus e;
+    CHECK(STM32UARTBridge::ethernetGet(e) && e.valid && e.state == 3 && e.link && !e.fallback && e.mode == 0);
+    CHECK(strcmp(e.ip, "192.168.1.77") == 0 && strcmp(e.gw, "192.168.1.1") == 0 && strcmp(e.dns, "8.8.8.8") == 0);
+    CHECK(strcmp(e.set_ip, "0.0.0.0") == 0 && strcmp(e.mac, "02520A0B0C0D") == 0);
+
+    String reason;
+    CHECK(STM32UARTBridge::ethernetSet(1, "192.168.1.60", "255.255.255.0", "192.168.1.1", "", reason));
+    unsigned mode; unsigned char sip[4], sgw[4], sdns[4];
+    stm_eth_last(&mode, sip, sgw, sdns);
+    CHECK(mode == 1 && sip[3] == 60 && sgw[3] == 1 && sdns[0] == 0);             /* an empty DNS box is "none" */
+    CHECK(STM32UARTBridge::ethernetGet(e) && e.mode == 1 && strcmp(e.set_ip, "192.168.1.60") == 0);
+
+    CHECK(!STM32UARTBridge::ethernetSet(1, "", "", "", "", reason) && reason == "address is not usable");
+    CHECK(!STM32UARTBridge::ethernetSet(1, "999.1.1.1", "255.255.255.0", "192.168.1.1", "", reason) && reason == "bad frame");
+
+    /* an STM32 without Ethernet code: the page gets a clean "no answer", not a hang */
+    stm_eth_hooks(0);
+    CHECK(!STM32UARTBridge::ethernetGet(e));
+    CHECK(!STM32UARTBridge::ethernetSet(0, "", "", "", "", reason));
+    printf("Ethernet frames: status in the heartbeat answer, read and write of the setting\n");
+}
+
 int main()
 {
     Decisions();
@@ -831,5 +1099,8 @@ int main()
     Replacement();
     delay(3000);
     FirstUseAndUpgrade();
+    NetFrames();
+    EthernetFrames();
+    LinkReport();
     return 0;
 }

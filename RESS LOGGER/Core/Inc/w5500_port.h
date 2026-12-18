@@ -4,6 +4,7 @@
 #include "main.h"
 #include "spi.h"
 #include "wizchip_conf.h"
+#include <stdbool.h>
 
 typedef enum
 {
@@ -28,6 +29,28 @@ void W5500_Port_Init(void);
  * itself has no concept of multiple chips, so every call site touching a
  * given instance's registers/sockets must call this first. */
 void W5500_Select(W5500_Instance_t inst);
+
+/* Call at the start of a long W5500 job (one pass of the Ethernet module). For the
+ * next 3 s every register access feeds the watchdog, because a library call may wait
+ * for the chip (for example an ARP timeout) longer than the 0.5 s the watchdog allows.
+ * After that the watchdog is left alone, so a real hang still ends in a restart. */
+void W5500_BeginBusy(void);
+
+/* ---- Raw frames (MACRAW) on socket 0, for the Ethernet bridge ---- */
+
+/* Opens socket 0 in MACRAW mode: every frame the chip sees except IPv6 is kept. The chip
+ * still runs its own IP stack for the other sockets. False if it did not open. */
+bool W5500_RawOpen(void);
+void W5500_RawClose(void);
+
+/* Takes one frame from the raw socket. Returns its length, 0 if none is waiting, or -1
+ * if a damaged or oversized one was skipped. 'backlog' (may be NULL) gets the number of
+ * bytes that were waiting before the read. */
+int W5500_RawRead(uint8_t *buf, uint16_t capacity, uint16_t *backlog);
+
+/* Sends one frame (14..1514 bytes, without CRC) on the cable. A frame shorter than 60 bytes
+ * is padded with zeros. False if the socket has no room or the chip did not finish in time. */
+bool W5500_RawWrite(const uint8_t *frame, uint16_t len);
 
 /* Hardware reset pulse per W5500 datasheet timing (active-low RST). */
 void W5500_Reset(W5500_Instance_t inst);

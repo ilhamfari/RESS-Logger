@@ -93,6 +93,7 @@ legend{font-size:11px;font-weight:700;letter-spacing:.1em;text-transform:upperca
   <b id="title"></b>
   <div class="right">
     <span class="chip" id="lte" hidden></span>
+    <span class="chip hide-s mono" id="eth" hidden></span>
     <span class="chip hide-s" id="clock"></span>
     <span class="chip hide-s mono" id="board">-</span>
     <button id="theme"></button>
@@ -161,6 +162,61 @@ function inputsCard(){
 }
 
 /* ---------- dashboard ---------- */
+function holdText(sec){return sec>=90?Math.ceil(sec/60)+" min":sec+" s";}
+/* The Ethernet line: the gateway's own address (the one to open), the logger chip's address in grey, or why there is none. */
+function ethState(s,E){
+  var chip=E&&E.st>=3&&E.ip?' <span class="small muted">(logger chip '+esc(E.ip)+")</span>":"";
+  var ETHT=["No Ethernet chip found","No cable","Waiting for the router","Connected (DHCP)","Connected (fixed address)"];
+  if(s.eth_hold>0)return pill("warn","Paused")+' <span class="small muted">'+(s.eth_why===2?"no internet through the cable":"the router did not answer")+" &middot; back in "+holdText(s.eth_hold)+"</span>";
+  return s.eth_ip?pill(s.eth_up?"ok":"warn",s.eth_up?"Connected":"No answer from the router")+' <b class="mono">'+esc(s.eth_ip)+"</b> "+(s.eth_dhcp?"(DHCP)":"(fixed)")+chip:
+    E?(E.st>=3?pill("warn","Getting an address")+chip:pill(E.st===0?"bad":E.st===2?"warn":"off",ETHT[E.st]||"?")):'<span class="muted">no report from the logger</span>';
+}
+/* Which links are up, and with which address. */
+function connectionCard(){
+  var s=S.sys,E=S.eth,L=S.lte;
+  var wifi=!s.wifi_on?pill("off","OFF")+' <span class="small muted">switched off in Settings</span>':
+    s.wifi_up?pill("ok","Connected")+" "+esc(s.wifi_ssid)+' &middot; <b class="mono">'+esc(s.wifi_ip)+"</b>"+(s.rssi?" &middot; "+s.rssi+" dBm":""):pill("bad","Not connected");
+  var eth=ethState(s,E);
+  var via=s.via&&s.via!=="none"?pill("ok",esc(s.via)):pill("bad","nothing connected")+' <span class="small muted">data waits in the logger</span>';
+  var g4=!L||L.st==="off"?pill("off","Off"):L.st==="ready"?pill(L.ok?"ok":"warn",L.ok?"Registered":"Not registered")+" "+esc(L.op||""):pill("warn",esc(L.st));
+  return '<div class="card"><h2>Connection</h2><table class="status"><tbody>'+
+    [["Wi-Fi (router)",wifi],["Ethernet",eth],["4G",g4],["Setup Wi-Fi","<b class='mono'>"+esc(s.ap_ip||"-")+"</b>"+(s.ap_clients?" &middot; "+s.ap_clients+" connected":"")],
+     ["Data goes out over",via]]
+    .map(function(r){return "<tr><td>"+r[0]+"</td><td>"+r[1]+"</td></tr>";}).join("")+"</tbody></table>"+
+    '<p class="small muted">Ethernet is used first; Wi-Fi takes over when the cable or the router is gone. 4G carries no data yet.</p></div>';
+}
+/* Every address the gateway answers on, with its link: the one carrying the data first. */
+function ipList(s){
+  var a=[];
+  if(s.eth_ip)a.push(["Ethernet",s.eth_ip]);
+  if(s.wifi_ip)a.push(["Wi-Fi",s.wifi_ip]);
+  if(s.ap_ip)a.push(["setup Wi-Fi",s.ap_ip]);
+  a.sort(function(x,y){return (y[0]===s.via)-(x[0]===s.via);});
+  return a.map(function(r){return "<b class='mono'>"+esc(r[1])+"</b> <span class='small muted'>"+r[0]+"</span>";}).join("<br>")+
+    "<br><span class='small muted'>or http://ress-gateway.local</span>";
+}
+/* ---------- Links: the order is fixed, Ethernet always first; Wi-Fi and 4G have a switch ---------- */
+function toggleLte(t){
+  var on=!(S&&S.sys&&S.sys.lte_on);
+  if(!on&&!confirm("Switch the 4G module off?"))return;
+  t.disabled=true;
+  api("/api/link4g",form({on:on?1:0})).then(function(){if(S&&S.sys)S.sys.lte_on=on;render();setTimeout(poll,1500);}).catch(fail).finally(function(){t.disabled=false;});
+}
+function linksPage(){
+  if(!S)return "Loading...";
+  var s=S.sys,L=S.lte,E=S.eth,via=s.via||"none";
+  var sw=function(on,attr,label){return '<button class="switch '+(on?"on":"")+'" role="switch" aria-checked="'+!!on+'" aria-label="'+label+'" '+attr+"></button>";};
+  var use=function(n){return via===n?pill("ok","In use"):"";};
+  var wifi=!s.wifi_on?pill("off","OFF"):s.wifi_up?pill("ok","Connected")+" "+esc(s.wifi_ssid)+' &middot; <b class="mono">'+esc(s.wifi_ip)+"</b>"+(s.rssi?" &middot; "+s.rssi+" dBm":""):pill("bad","Not connected");
+  var g4=!s.lte_on||!L||L.st==="off"?pill("off","OFF"):L.st==="ready"?pill(L.ok?"ok":"warn",L.ok?"Registered":"Not registered")+" "+esc(L.op||""):L.st==="failed"?pill("bad","No answer from the module"):pill("warn","Starting");
+  var rows=[["1","Ethernet",'<span class="small muted">always on</span>',ethState(s,E),use("Ethernet")],
+    ["2","Wi-Fi",sw(s.wifi_on,'data-wifi="1"',"Wi-Fi to the router"),wifi,use("Wi-Fi")],
+    ["3","4G",sw(s.lte_on,'data-lte4g="1"',"4G module"),g4+' <span class="small muted">backup; data over 4G is not built yet</span>',""]];
+  return '<h1>Links</h1><p class="sub">The order is fixed: Ethernet first, then Wi-Fi, then 4G. The first link that is on and works carries the data.</p>'+
+    '<div class="card"><table><thead><tr><th>#</th><th>Link</th><th>Switch</th><th>Status</th><th></th></tr></thead><tbody>'+
+    rows.map(function(r){return "<tr><td>"+r.join("</td><td>")+"</td></tr>";}).join("")+"</tbody></table></div>"+
+    '<div class="card"><h2>How the links change</h2><p class="small muted">Ethernet cannot be switched off. If the cable is out, or MQTT cannot connect over it for 5 minutes while Wi-Fi works, Ethernet is paused for 10 minutes (longer each time it happens again) and Wi-Fi carries the data. Ethernet is tried again by itself. The Wi-Fi switch only stops the connection to the router: the setup Wi-Fi of the logger stays on, so this page can always be opened. While no link works, data waits in the logger and is sent later.</p></div>';
+}
 function dashboard(){
   if(!S)return "Loading...";
   var s=S.sys,on=S.modbus.filter(function(m){return m.enabled;}),up=on.filter(function(m){return m.online;}).length;
@@ -170,10 +226,11 @@ function dashboard(){
   var link=s.stm_age<0?"no reply from STM32":s.epoch?"last reading "+new Date(s.epoch*1000).toLocaleTimeString():"connected, waiting for a reading";
   h+='<div class="path"><div class="node '+(hasData()&&up<on.length?"w":"")+'"><b>Devices</b><span class="muted small">'+(hasData()?up+" of "+on.length+" online":"waiting for first reading")+'</span></div><div class="arrow">&rarr;</div>'+
      '<div class="node '+(s.stm_age<0?"b":hasData()?"":"w")+'"><b>Logger (STM32)</b><span class="muted small">'+link+'</span></div><div class="arrow">&rarr;</div>'+
-     '<div class="node '+(s.rssi?"":"w")+'"><b>Gateway (ESP32)</b><span class="muted small">'+esc(s.wifi_ssid)+'</span></div><div class="arrow">&rarr;</div>'+
+     '<div class="node '+(s.via&&s.via!=="none"?"":"w")+'"><b>Gateway (ESP32)</b><span class="muted small">'+(s.via==="Ethernet"?"Ethernet":s.via==="Wi-Fi"?esc(s.wifi_ssid):"no link")+'</span></div><div class="arrow">&rarr;</div>'+
      '<div class="node '+(s.mqtt?"":"b")+'"><b>MQTT broker</b><span class="muted small">'+(s.mqtt?"Connected":"Disconnected")+"</span></div></div>";
+  h+=connectionCard();
   h+='<div class="card"><h2>System status</h2><table class="status"><tbody>'+
-    [["Firmware version",esc(s.fw)],["Board ID",esc(s.board_id)],["Wi-Fi network (SSID)",ssid],["Device IP address","<b>"+esc(s.ip)+"</b>"],["MQTT broker",esc(s.mqtt_srv)],
+    [["Firmware version",esc(s.fw)],["Board ID",esc(s.board_id)],["Wi-Fi network (SSID)",ssid],["Device IP address",ipList(s)],["MQTT broker",esc(s.mqtt_srv)],
      ["MQTT connection",s.mqtt?pill("ok","CONNECTED"):pill("bad","DISCONNECTED")],["Last telemetry seq",s.seq]]
     .map(function(r){return "<tr><td>"+r[0]+"</td><td>"+r[1]+"</td></tr>";}).join("")+"</tbody></table></div>";
   h+='<div class="card"><h2>Relay control</h2><table><thead><tr><th>Channel</th><th>Pin</th><th>Status</th><th>Switch</th></tr></thead><tbody>'+
@@ -537,6 +594,7 @@ function save(){
 function pwd(label,name,isSet){return "<label>"+label+'<div class="pwd"><input type="password" name="'+name+'" maxlength="63" placeholder="'+(isSet?"leave empty to keep current":"not set")+'"><button type="button" data-show="1">Show</button></div></label>';}
 function settings(){
   return '<h1>Settings</h1><p class="sub">Wi-Fi, MQTT and publishing.</p>'+
+  '<div class="card"><h2>Connect to the router</h2><p class="small muted">'+(C.wifi_on?"On.":"Off.")+' Switch it on or off on the <a href="#links">Links</a> page, together with 4G.</p></div>'+
   '<div class="stats"><div class="card"><span>Device IP</span><b>'+esc(C.ip)+'</b></div><div class="card"><span>Wi-Fi signal</span><b>'+(C.rssi?C.rssi+" dBm":"N/A")+"</b>"+(C.rssi?'<span class="small">'+quality(C.rssi)+"</span>":"")+'</div><div class="card"><span>Current mode</span><b style="font-size:16px">'+esc(C.mode)+"</b></div></div>"+
   '<div class="card"><div class="row"><h2>Wi-Fi settings</h2><button data-scan="1">Scan Wi-Fi</button></div><div id="scan"></div><div class="fields">'+field("Wi-Fi SSID",C.wifi_ssid,'name="wifi_ssid" id="ssid" maxlength="63" required')+pwd("Wi-Fi password","wifi_pass",C.wifi_pass_set)+"</div></div>"+
   '<div class="card"><h2>MQTT broker settings</h2><div class="fields">'+field("Broker host / IP",C.mqtt_server,'name="mqtt_server" maxlength="127"')+field("Broker port",C.mqtt_port,'type="number" name="mqtt_port"')+field("Board ID (14 characters)",C.board_id,'name="board_id" maxlength="31"')+field("MQTT username",C.mqtt_user,'name="mqtt_user" maxlength="63"')+pwd("MQTT password","mqtt_pass",C.mqtt_pass_set)+"</div></div>"+
@@ -553,6 +611,12 @@ function scan(){
     box.innerHTML=n.length?"<table><thead><tr><th>SSID</th><th>Signal</th><th>Lock</th><th></th></tr></thead><tbody>"+n.map(function(x){return "<tr><td><b>"+esc(x.ssid)+"</b></td><td>"+x.rssi+" dBm ("+quality(x.rssi)+")</td><td>"+(x.secure?"Yes":"No")+'</td><td class="act"><button data-ssid="'+esc(x.ssid)+'">Select</button></td></tr>';}).join("")+"</tbody></table>":"No Wi-Fi networks found.";
   }).catch(function(){box.textContent="Wi-Fi scan failed. Try again.";});
 }
+function toggleWifi(t){
+  var on=!C.wifi_on;
+  if(!on&&!confirm("Switch the Wi-Fi to the router off? The setup Wi-Fi stays on. Data waits in the logger until a link is back."))return;
+  t.disabled=true;
+  api("/api/wifi",form({on:on?1:0})).then(function(){C.wifi_on=on;render();setTimeout(poll,1500);}).catch(fail).finally(function(){t.disabled=false;});
+}
 function restarting(){
   dirty=ioDirty=false;edit=null;S=null;C=null;
   $("drawer").innerHTML="";
@@ -562,7 +626,6 @@ function restarting(){
 function saveSettings(data){api("/settings",form(data)).then(restarting).catch(fail);}
 
 /* ---------- 4G / LTE ---------- */
-var LINKS=[[0,"Wi-Fi only (4G module off)"],[1,"Wi-Fi first, 4G as failover"],[2,"4G first, Wi-Fi as failover"],[3,"4G only"]];
 var AUTHS=[[0,"None"],[1,"PAP"],[2,"CHAP"]];
 var QUALITY=["No signal","Poor","Fair","Good","Excellent"];
 var REGS={0:"Not registered",1:"Registered (home)",2:"Searching",3:"Denied",4:"Unknown",5:"Registered (roaming)"};
@@ -577,7 +640,7 @@ function lteChip(){
 function lteLive(){
   var L=S&&S.lte;
   if(!L)return '<p class="muted">Waiting for the status...</p>';
-  if(L.st==="off")return "<p>"+pill("off","Module off")+'</p><p class="small muted">The 4G module is switched off in "Wi-Fi only" mode. Choose another mode and save.</p>';
+  if(L.st==="off")return "<p>"+pill("off","Module off")+'</p><p class="small muted">The 4G module is switched off. Switch it on on the <a href="#links">Links</a> page.</p>';
   if(L.st==="failed")return "<p>"+pill("bad","No answer from the module")+'</p><p class="small muted">Check the module power, the antenna and the SIM. The gateway tries again after 10 minutes.</p>';
   if(L.st!=="ready")return "<p>"+pill("warn",L.st==="restarting"?"Restarting the module":"Module starting")+"</p>";
   if(!L.read)return "<p>"+pill("warn","Reading the module")+"</p>";
@@ -592,8 +655,7 @@ function lteLive(){
 }
 function lteNote(t){if($("ltemsg"))$("ltemsg").textContent=t;}
 function ltePage(){
-  return '<h1>4G / LTE</h1><p class="sub">EC200 module: link mode, signal and APN. Changes apply at once, without a restart.</p>'+
-  '<div class="card"><h2>Link mode</h2><div class="fields">'+select("Link for the MQTT data",LINKS,C.link_mode,'data-lte="link_mode"')+'</div><p class="small muted">Every mode except "Wi-Fi only" switches the 4G module on. The automatic change between the links is not built yet: for now MQTT still uses Wi-Fi.</p></div>'+
+  return '<h1>4G / LTE</h1><p class="sub">EC200 module: signal and APN. Changes apply at once, without a restart. The 4G switch is on the <a href="#links">Links</a> page.</p>'+
   '<div class="card"><h2>Signal and network</h2><div id="ltelive">'+lteLive()+"</div></div>"+
   '<div class="card"><h2>APN</h2><div class="fields">'+select("APN mode",[[1,"Auto"],[0,"Manual"]],+C.apn_auto?1:0,'data-lte="apn_auto"')+'</div>'+
   '<p class="small muted">Auto: the APN the network gives, otherwise a built-in table by operator (Telkomsel: internet). Choose Manual for another card or a private APN.</p>'+
@@ -607,10 +669,72 @@ function saveLte(t){
   document.querySelectorAll("#view [data-lte]").forEach(function(el){d[el.dataset.lte]=el.value;});
   t.disabled=true;lteNote("Saving...");
   api("/api/lte",form(d)).then(function(){
-    C.link_mode=+d.link_mode;C.apn_auto=+d.apn_auto;C.apn=d.apn;C.apn_user=d.apn_user;C.apn_auth=+d.apn_auth;
+    C.apn_auto=+d.apn_auto;C.apn=d.apn;C.apn_user=d.apn_user;C.apn_auth=+d.apn_auth;
     if(d.apn_pass)C.apn_pass_set=true;else if(d.apn_user!==oldUser)C.apn_pass_set=false;
     lteNote("Saved.");setTimeout(poll,1500);
   }).catch(function(e){lteNote(e.message||"Save failed");}).finally(function(){t.disabled=false;});
+}
+
+/* ---------- Ethernet (the W5500 is on the STM32, which keeps the setting) ---------- */
+var ETH=null,ethTried=false;
+var ETHSTATE=["No Ethernet chip found","No cable","Waiting for the router","Connected (DHCP)","Connected (fixed address)"];
+function ethChip(){
+  var el=$("eth"),s=S&&S.sys;if(!el)return;
+  if(!s||!s.eth_ip){el.hidden=true;return;}
+  el.hidden=false;el.textContent="ETH "+s.eth_ip;   /* the ESP32's own Ethernet address: the one to open */
+}
+function ethLive(){
+  var E=ETH;
+  if(!E)return '<p class="muted">Waiting for the status...</p>';
+  var cls=E.st>=3?(E.fallback?"warn":"ok"):E.st===2?"warn":E.st===0?"bad":"off";
+  return "<p>"+pill(cls,esc(ETHSTATE[E.st]||"?"))+(E.fallback?' <span class="small muted">The router gave no address: the fixed address below is used.</span>':"")+"</p>"+
+  '<table class="status"><tbody>'+
+  "<tr><td>Cable</td><td>"+(E.link?"connected":"not connected")+"</td></tr>"+
+  "<tr><td>Address</td><td class='mono'>"+esc(E.st>=3?E.ip:"-")+"</td></tr>"+
+  "<tr><td>Network mask</td><td class='mono'>"+esc(E.st>=3?E.mask:"-")+"</td></tr>"+
+  "<tr><td>Gateway</td><td class='mono'>"+esc(E.st>=3?E.gw:"-")+"</td></tr>"+
+  "<tr><td>DNS</td><td class='mono'>"+esc(E.st>=3?E.dns:"-")+"</td></tr>"+
+  "<tr><td>MAC address</td><td class='mono'>"+esc((E.mac||"").replace(/(..)(?!$)/g,"$1:"))+"</td></tr></tbody></table>";
+}
+function ethNote(t){if($("ethmsg"))$("ethmsg").textContent=t;}
+function ethPage(){
+  if(!ETH){
+    if(!ethTried){ethTried=true;json("/api/ethernet").then(function(j){ETH=j.ok?j:false;render();}).catch(function(){ethTried=false;ETH=false;render();});}
+    return ETH===false?'<h1>Ethernet</h1><p class="muted">The logger did not answer. Is its firmware up to date?</p>':"Loading...";
+  }
+  var zero=function(v){return v==="0.0.0.0"?"":v;};
+  var G=ETH.esp||{mode:0,ip:"",mask:"",gw:"",dns:""},sy=S&&S.sys||{};
+  var now=sy.eth_ip?'Now: <b class="mono">'+esc(sy.eth_ip)+"</b> ("+(sy.eth_dhcp?"DHCP":"fixed")+")":"No address yet";
+  return '<h1>Ethernet</h1><p class="sub">Connects by itself when a cable is plugged in. There is nothing to switch on.</p>'+
+  '<div class="card"><h2>Gateway address (web page and MQTT)</h2><p class="small muted">'+now+". This is the address of this web page and of the data sent to the broker. It is stored, and kept in the logger too, so a replaced gateway gets it back.</p>"+
+  '<div class="fields">'+select("How to get the address",[[0,"Automatic (DHCP)"],[1,"Fixed address"]],G.mode,'data-ee="mode"')+"</div>"+
+  '<div class="fields">'+field("Fixed address",G.ip,'data-ee="ip" maxlength="15" placeholder="192.168.1.50"')+field("Network mask",G.mask,'data-ee="mask" maxlength="15" placeholder="255.255.255.0"')+
+  field("Gateway",G.gw,'data-ee="gw" maxlength="15" placeholder="192.168.1.1"')+field("DNS (optional)",G.dns,'data-ee="dns" maxlength="15" placeholder="same as gateway"')+"</div>"+
+  '<p class="small muted">If you change the address, this page moves with it: open the new address afterwards.</p>'+
+  '<div class="save row"><span id="eemsg" class="muted">No unsaved changes</span><button class="primary" data-eesave="1">Save gateway address</button></div></div>'+
+  '<div class="card"><h2>Logger chip status</h2><p class="small muted">The Ethernet chip of the logger (STM32) has its own address. It answers ping only; the web page is not here.</p><div id="ethlive">'+ethLive()+"</div></div>"+
+  '<div class="card"><h2>Logger chip address</h2><div class="fields">'+select("How to get the address",[[0,"Automatic (DHCP), fixed address as backup"],[1,"Fixed address only"]],ETH.mode,'data-eth="mode"')+"</div>"+
+  '<p class="small muted">Automatic asks the router. If there is no answer within about 15 seconds and a fixed address is filled in below, that one is used. Leave the boxes empty to use the router only.</p>'+
+  '<div class="fields">'+field("Fixed address",zero(ETH.set_ip),'data-eth="ip" maxlength="15" placeholder="192.168.1.50"')+field("Network mask",zero(ETH.set_mask),'data-eth="mask" maxlength="15" placeholder="255.255.255.0"')+
+  field("Gateway",zero(ETH.set_gw),'data-eth="gw" maxlength="15" placeholder="192.168.1.1"')+field("DNS (optional)",zero(ETH.set_dns),'data-eth="dns" maxlength="15" placeholder="same as gateway"')+"</div></div>"+
+  '<div class="save row"><span id="ethmsg" class="muted">No unsaved changes</span><button class="primary" data-ethsave="1">Save Ethernet settings</button></div>';
+}
+function eeNote(t){if($("eemsg"))$("eemsg").textContent=t;}
+function saveEthEsp(t){
+  var d={};
+  document.querySelectorAll("#view [data-ee]").forEach(function(el){d[el.dataset.ee]=el.value;});
+  t.disabled=true;eeNote("Saving...");
+  api("/api/ethesp",form(d)).then(function(){
+    ETH=null;ethTried=false;eeNote("Saved.");setTimeout(function(){if(page()==="ethernet")render();},2500);
+  }).catch(function(e){eeNote(e.message||"Save failed");}).finally(function(){t.disabled=false;});
+}
+function saveEth(t){
+  var d={};
+  document.querySelectorAll("#view [data-eth]").forEach(function(el){d[el.dataset.eth]=el.value;});
+  t.disabled=true;ethNote("Saving...");
+  api("/api/ethernet",form(d)).then(function(){
+    ETH=null;ethTried=false;ethNote("Saved. Reconnecting...");setTimeout(function(){if(page()==="ethernet")render();},2500);
+  }).catch(function(e){ethNote(e.message||"Save failed");}).finally(function(){t.disabled=false;});
 }
 
 /* ---------- system ---------- */
@@ -641,7 +765,9 @@ var PAGES={
   dashboard:[dashboard,"Dashboard",'<path d="M4 18a8 8 0 1 1 16 0z"/><path d="M12 15l4-4"/>'],
   devices:[devicesPage,"Devices",'<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>'],
   inputs:[inputsPage,"Analog-Digital",'<path d="M3 12h4l2-6 4 12 2-6h6"/>'],
+  links:[linksPage,"Links",'<rect x="4" y="5" width="16" height="4" rx="1"/><rect x="4" y="11" width="16" height="4" rx="1"/><path d="M8 19h8"/>'],
   lte:[ltePage,"4G LTE",'<path d="M4 20v-4M9 20v-8M14 20V8M19 20V4"/>'],
+  ethernet:[ethPage,"Ethernet",'<rect x="4" y="7" width="16" height="10" rx="2"/><path d="M8 17v3M12 17v3M16 17v3M8 7V4h8v3"/>'],
   settings:[settings,"Settings",'<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>'],
   system:[systemPage,"System",'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>']
 };
@@ -662,9 +788,14 @@ function poll(){
   if(!C||document.hidden||busy||page()==="settings")return;
   busy=true;
   json("/api/status").then(function(s){
-    S=s;var p=page();lteChip();
+    S=s;var p=page();lteChip();ethChip();
+    if(C&&s.sys&&s.sys.wifi_on!==undefined)C.wifi_on=s.sys.wifi_on;   /* the switch may also be changed on the console */
     if(p==="lte"){if($("ltelive"))$("ltelive").innerHTML=lteLive();}
+    else if(p==="ethernet"){
+      if(ETH)json("/api/ethernet").then(function(j){if(j.ok&&page()==="ethernet"){ETH.st=j.st;ETH.link=j.link;ETH.fallback=j.fallback;ETH.ip=j.ip;ETH.mask=j.mask;ETH.gw=j.gw;ETH.dns=j.dns;ETH.mac=j.mac;if($("ethlive"))$("ethlive").innerHTML=ethLive();}}).catch(function(){});
+    }
     else if(p==="dashboard")$("view").innerHTML=dashboard();
+    else if(p==="links")$("view").innerHTML=linksPage();
     else if(p==="system"&&$("ntp"))$("ntp").textContent=s.sys.ntp;
     else if(p==="inputs"&&IO){
       document.querySelectorAll("[data-iov]").forEach(function(el){el.textContent=inputValue(+el.dataset.iov);});
@@ -703,6 +834,10 @@ document.addEventListener("click",function(e){
   else if(s.save)save();
   else if(s.iosave)saveInputs();
   else if(s.ltesave)saveLte(t);
+  else if(s.ethsave)saveEth(t);
+  else if(s.eesave)saveEthEsp(t);
+  else if(s.wifi)toggleWifi(t);
+  else if(s.lte4g)toggleLte(t);
   else if(s.ioset!==undefined)setCounter(+s.ioset);
   else if(s.discard){if(confirm("Discard your changes?")){dirty=false;M=null;render();}}
   else if(s.scan)scan();
@@ -726,6 +861,8 @@ document.addEventListener("input",function(e){
   var el=e.target,v=el.type==="checkbox"?(el.checked?1:0):el.value;
   if(el.dataset.lte==="apn_auto"){$("apnman").hidden=el.value==="1";lteNote("Unsaved changes");}
   else if(el.dataset.lte){lteNote("Unsaved changes");}
+  else if(el.dataset.eth){ethNote("Unsaved changes");}
+  else if(el.dataset.ee){eeNote("Unsaved changes");}
   else if(el.id==="hex")testHex=v;
   else if(el.id==="tpl"){tplSel=v;tplMsg="";$("tplmsg").textContent="";$("tpldel").hidden=v.charAt(0)!=="#";}
   else if(el.dataset.p!==undefined){

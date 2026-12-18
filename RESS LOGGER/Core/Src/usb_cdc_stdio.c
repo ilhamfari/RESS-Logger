@@ -5,8 +5,16 @@
   */
 
 #include "main.h"
+#include "iwdg.h"
 #include "usbd_cdc_if.h"
 extern USBD_HandleTypeDef hUsbDeviceFS;
+
+/* The watchdog allows only about 0.5 s per main-loop pass. A host that opened the
+ * port but reads slowly (or not at all) must not stall the loop: after one short
+ * wait the output is dropped for a moment instead of waiting for every line. */
+#define USB_TX_WAIT_MS    20U
+#define USB_TX_PAUSE_MS   300U
+static uint32_t s_drop_until;
 
 int _write(int file, char *ptr, int len)
 {
@@ -19,15 +27,20 @@ int _write(int file, char *ptr, int len)
         return len;
     }
 
-    /* USB not enumerated / no terminal open yet -- drop the data instead
-     * of blocking forever so the app doesn't hang without a host attached. */
-    uint32_t timeout = HAL_GetTick() + 100U;
+    if (s_drop_until != 0U && (int32_t)(HAL_GetTick() - s_drop_until) < 0)
+    {
+        return len;     /* the host is not reading right now */
+    }
+
+    uint32_t timeout = HAL_GetTick() + USB_TX_WAIT_MS;
 
     while (CDC_Transmit_FS((uint8_t *)ptr, (uint16_t)len) == USBD_BUSY)
     {
-        if (HAL_GetTick() > timeout)
+        HAL_IWDG_Refresh(&hiwdg);
+        if ((int32_t)(HAL_GetTick() - timeout) > 0)
         {
-            return 0;
+            s_drop_until = (HAL_GetTick() + USB_TX_PAUSE_MS) | 1U;
+            return len;
         }
     }
 

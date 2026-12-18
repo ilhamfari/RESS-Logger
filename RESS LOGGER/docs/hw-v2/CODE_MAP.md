@@ -53,7 +53,7 @@ esp_bridge.c  ($DATA,... frames over USART3 today)  -->  ESP32
 | `relay.c`, `w25q16.c` | Relays and their persisted state in SPI flash |
 | `ds3231.c` | External RTC |
 | `ads1115.c`, `ress_sensors.c`, `at24c256.c` | ADC and EEPROM drivers. **Not called by the app yet**; only the console `CHECK` uses them |
-| `w5500_port.c`, `w5500_app.c` | Ethernet chip, currently a stub |
+| `w5500_port.c`, `ethernet.c`, `eth_raw.c`, `eth_bridge.c` | Ethernet chip, its own address (DHCP / fixed), and the frame bridge to the ESP32 (see HANDOVER section 11) |
 | `at_console.c`, `usb_cdc_stdio.c` | USB console |
 
 ## ESP32-S3 firmware (C++, Arduino, PlatformIO)

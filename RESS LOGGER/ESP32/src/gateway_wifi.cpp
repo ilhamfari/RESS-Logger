@@ -3,6 +3,7 @@
 #include <WiFi.h>
 
 #include "config.h"
+#include "restore.h"
 
 namespace {
 
@@ -27,6 +28,7 @@ uint32_t s_retry_delay_ms = INITIAL_RETRY_MS;
 uint32_t s_last_ap_attempt_ms = 0;
 bool s_ap_started = false;
 bool s_suspended = false;
+bool s_station_enabled = true;
 
 bool deadlineReached(uint32_t now, uint32_t deadline) {
     return static_cast<int32_t>(now - deadline) >= 0;
@@ -44,6 +46,10 @@ bool startAccessPoint() {
 }
 
 void startStationAttempt() {
+    if (!s_station_enabled) {
+        s_state = StationState::IDLE;
+        return;
+    }
     if (!s_cfg || s_cfg->wifi_ssid[0] == '\0') {
         Serial.println("[WIFI] No station SSID configured; AP remains active");
         s_state = StationState::IDLE;
@@ -66,6 +72,7 @@ void scheduleRetry(uint32_t delay_ms) {
 
 void GatewayWiFi::init(const SystemConfig &cfg) {
     s_cfg = &cfg;
+    s_station_enabled = cfg.wifi_enabled;
 
     WiFi.persistent(false);
     WiFi.setAutoReconnect(false);
@@ -74,8 +81,37 @@ void GatewayWiFi::init(const SystemConfig &cfg) {
     delay(100);
 
     startAccessPoint();
+    if (!s_station_enabled) Serial.println("[WIFI] Switched off: not connecting to a router (AP stays active)");
     startStationAttempt();
 }
+
+void GatewayWiFi::setStationEnabled(bool enabled) {
+    if (enabled == s_station_enabled) return;
+    s_station_enabled = enabled;
+    s_retry_delay_ms = INITIAL_RETRY_MS;
+    if (enabled) {
+        Serial.println("[WIFI] Switched on");
+        startStationAttempt();
+    } else {
+        Serial.println("[WIFI] Switched off: disconnecting from the router (AP stays active)");
+        WiFi.disconnect(false, false);
+        s_state = StationState::IDLE;
+    }
+}
+
+bool GatewayWiFi::switchStation(SystemConfig &cfg, bool enabled) {
+    if (cfg.wifi_enabled == enabled) return true;
+    cfg.wifi_enabled = enabled;
+    ++cfg.revision;                       // newer than the backup in the STM32
+    const bool stored = NVSConfigManager::saveConfig(cfg);
+    Restore::settingsChanged();
+    setStationEnabled(enabled);
+    return stored;
+}
+
+bool GatewayWiFi::stationEnabled() { return s_station_enabled; }
+
+bool GatewayWiFi::isConnected() { return s_station_enabled && WiFi.status() == WL_CONNECTED; }
 
 void GatewayWiFi::process() {
     if (s_suspended) return;
@@ -112,6 +148,11 @@ void GatewayWiFi::process() {
         s_retry_delay_ms = INITIAL_RETRY_MS;
         s_next_retry_ms = now + LOST_CONNECTION_RETRY_MS;
         s_state = StationState::RETRY_WAIT;
+        return;
+    }
+
+    if (!s_station_enabled) {          // nothing to maintain but the access point
+        s_state = StationState::IDLE;
         return;
     }
 
@@ -155,6 +196,10 @@ void GatewayWiFi::process() {
 }
 
 bool GatewayWiFi::requestScan() {
+    if (!s_station_enabled) {
+        Serial.println("[WIFI] Scan rejected: Wi-Fi is switched off");
+        return false;
+    }
     if (s_suspended) {
         Serial.println("[WIFI] Scan rejected while OTA is active");
         return false;

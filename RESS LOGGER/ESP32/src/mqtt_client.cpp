@@ -3,6 +3,7 @@
 #include "ntp_time.h"
 #include "ota_manager.h"
 #include "inv_control.h"
+#include "net_link.h"
 #include <WiFi.h>
 #include <MQTT.h>
 #include <ArduinoJson.h>
@@ -231,7 +232,7 @@ bool MQTTManager::publishOtaResponse(const String &message) {
 }
 
 void MQTTManager::connect() {
-    if (WiFi.status() != WL_CONNECTED) return;
+    if (!NetLink::online()) return;
 
     // Contract: every "ts" must be a real UTC time (>= 2026-01-01). Like the
     // reference sketch, do not connect/publish before the clock is valid.
@@ -487,7 +488,21 @@ void MQTTManager::handleRelayAck(uint8_t channel, uint8_t state) {
 }
 
 void MQTTManager::process() {
-    if (WiFi.status() != WL_CONNECTED) {
+    // The link changed (Ethernet came or went): the old connection runs over the other interface and
+    // would only notice after the keep-alive. Start again at once over the new one.
+    static NetLink::Via s_last_via = NetLink::Via::NONE;
+    const NetLink::Via via = NetLink::via();
+    NetLink::report(s_mqtt.connected());      // failover: Ethernet without internet is paused
+    if (via != s_last_via) {
+        if (s_mqtt.connected()) {
+            Serial.printf("[MQTT] Link changed from %s to %s: reconnecting\r\n", NetLink::viaName(s_last_via),
+                          NetLink::viaName(via));
+            s_mqtt.disconnect();
+            s_last_reconnect_attempt = millis() - MQTT_RECONNECT_INTERVAL_MS;   // try again now
+        }
+        s_last_via = via;
+    }
+    if (via == NetLink::Via::NONE) {
         return;
     }
 

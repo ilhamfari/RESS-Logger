@@ -1,5 +1,6 @@
 #include "ota_manager.h"
 #include "gateway_status.h"
+#include "net_link.h"
 
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
@@ -184,8 +185,8 @@ void queueOlderVersionMessage(const String &remote_version) {
 }
 
 void executeRemoteUpdate() {
-    if (!s_cfg || WiFi.status() != WL_CONNECTED) {
-        failUpdate("WiFi station is not connected");
+    if (!s_cfg || !NetLink::online()) {
+        failUpdate("no network (neither Wi-Fi nor Ethernet)");
         return;
     }
 

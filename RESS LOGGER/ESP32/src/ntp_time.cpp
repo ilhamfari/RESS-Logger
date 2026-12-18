@@ -1,6 +1,7 @@
 #include "ntp_time.h"
 #include "config.h"
 #include "stm32_uart.h"
+#include "net_link.h"
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include <sys/time.h>
@@ -194,8 +195,8 @@ static bool httpTimeFallback() {
 
 static void printDiagnostics() {
     // Avoid a synchronous DNS lookup in this periodic diagnostic path.
-    Serial.printf("[NTP] NOT SYNCED for %lu s | wifi=%d ip=%s gw=%s dns=%s\r\n",
-                  (unsigned long)((millis() - s_unsynced_since) / 1000),
+    Serial.printf("[NTP] NOT SYNCED for %lu s | via %s | wifi=%d ip=%s gw=%s dns=%s\r\n",
+                  (unsigned long)((millis() - s_unsynced_since) / 1000), NetLink::viaName(),
                   (int)WiFi.status(), WiFi.localIP().toString().c_str(),
                   WiFi.gatewayIP().toString().c_str(), WiFi.dnsIP().toString().c_str());
 }
@@ -226,7 +227,7 @@ bool NTPTimeManager::syncToSTM32() {
 
 void NTPTimeManager::process() {
     uint32_t now_ms = millis();
-    bool wifi_connected = (WiFi.status() == WL_CONNECTED);
+    bool wifi_connected = NetLink::online();   // Wi-Fi or Ethernet: any link to the internet
 
     if (s_sntp_done) {
         s_sntp_done = false;
@@ -240,12 +241,22 @@ void NTPTimeManager::process() {
 
     // Restart SNTP whenever WiFi (re)connects.
     if (wifi_connected && !s_last_wifi_connected) {
-        Serial.println("[NTP] WiFi connected/restored. Restarting SNTP...");
+        Serial.printf("[NTP] Network up (%s). Restarting SNTP...\r\n", NetLink::viaName());
         startSntp();
         s_last_sntp_retry = now_ms;
         s_unsynced_since = now_ms;
     }
     s_last_wifi_connected = wifi_connected;
+    // Another link carries the data now (a new route and DNS): ask the time servers again over it.
+    static uint32_t s_link_generation = 0;
+    if (s_link_generation != NetLink::generation()) {
+        s_link_generation = NetLink::generation();
+        if (wifi_connected && !isTimeSynchronized()) {
+            Serial.printf("[NTP] Link changed to %s. Restarting SNTP...\r\n", NetLink::viaName());
+            startSntp();
+            s_last_sntp_retry = now_ms;
+        }
+    }
 
     if (!isTimeSynchronized()) {
         if (!wifi_connected) {

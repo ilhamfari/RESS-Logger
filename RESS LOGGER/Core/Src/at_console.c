@@ -10,6 +10,10 @@
 #include "spi.h"
 #include "w25q16.h"
 #include "w5500_port.h"
+#include "ethernet.h"
+#include "reset_cause.h"
+#include "esp_bridge.h"
+#include <stdlib.h>
 #include "ress_app.h"
 #include "ress_config.h"
 #include "datalogger.h"
@@ -356,24 +360,156 @@ static void Cmd_ModbusRaw(const char *args)
     printf("\r\n");
 }
 
+/* NET: which links are up, their addresses, who carries the data. */
+static void Cmd_Net(void)
+{
+    Eth_Info_t eth;
+    Eth_GetInfo(&eth);
+    const EspStatus_t *esp = EspWatch_Status();
+    const ESP_NetInfo_t *net = ESP_Bridge_NetInfo();
+
+    printf("\r\nCONNECTIONS\r\n");
+    if (eth.state == ETH_UP_DHCP || eth.state == ETH_UP_STATIC)
+    {
+        printf("  Ethernet       : %s, IP %u.%u.%u.%u\r\n", Eth_StateText(eth.state), eth.ip[0], eth.ip[1],
+               eth.ip[2], eth.ip[3]);
+    }
+    else
+    {
+        printf("  Ethernet       : %s\r\n", Eth_StateText(eth.state));
+    }
+    if (esp == NULL)
+    {
+        printf("  ESP32          : NOT ANSWERING (Wi-Fi, 4G and MQTT unknown)\r\n");
+        return;
+    }
+    if (net == NULL)
+    {
+        printf("  Wi-Fi (router) : %s, %d dBm (the ESP32 firmware does not report its address)\r\n",
+               esp->wifi ? "connected" : "NOT connected", (int)esp->rssi);
+        printf("  MQTT           : %s\r\n", esp->mqtt ? "connected" : "not connected");
+        return;
+    }
+    if (!net->wifi_enabled)
+    {
+        printf("  Wi-Fi (router) : OFF (switched off; WIFI ON on the ESP32 console or the web page Settings)\r\n");
+    }
+    else if (net->wifi_up)
+    {
+        printf("  Wi-Fi (router) : connected, IP %s, %d dBm\r\n", net->wifi_ip, (int)esp->rssi);
+    }
+    else
+    {
+        printf("  Wi-Fi (router) : NOT connected\r\n");
+    }
+    printf("  Setup Wi-Fi    : IP %s, %u client(s)\r\n", net->ap_ip, (unsigned)esp->ap_clients);
+    printf("  4G             : %s\r\n", net->lte);
+    printf("  MQTT           : %s\r\n", net->mqtt ? "connected via Wi-Fi" : "not connected");
+    printf("  Data goes out over Wi-Fi only for now; Ethernet and 4G carry no data yet.\r\n");
+    printf("  Web page       :\r\n");
+    if (net->wifi_up) printf("    http://%s   (router Wi-Fi)\r\n", net->wifi_ip);
+    printf("    http://%s   (setup Wi-Fi)\r\n", net->ap_ip);
+    if (eth.state == ETH_UP_DHCP || eth.state == ETH_UP_STATIC)
+    {
+        printf("    Ethernet %u.%u.%u.%u: the web page over Ethernet is not built yet\r\n", eth.ip[0], eth.ip[1],
+               eth.ip[2], eth.ip[3]);
+    }
+}
+
+/* "a.b.c.d" -> 4 bytes */
+static bool Cmd_ParseIp(const char *text, uint8_t ip[4])
+{
+    for (uint8_t i = 0U; i < 4U; i++)
+    {
+        char *end = NULL;
+        unsigned long v = strtoul(text, &end, 10);
+        if (end == text || v > 255UL || (i < 3U && *end != '.') || (i == 3U && *end != '\0')) return false;
+        ip[i] = (uint8_t)v;
+        text = end + 1;
+    }
+    return true;
+}
+
+/* ETH | ETH DHCP | ETH STATIC ip mask gw [dns] | ETH FALLBACK ip mask gw [dns] */
+static void Cmd_Eth(const char *args)
+{
+    while (*args == ' ') args++;
+    if (*args == '\0')
+    {
+        Eth_Print();
+        return;
+    }
+    if (strcmp(args, "RAW OFF") == 0 || strcmp(args, "RAW ON") == 0)
+    {
+        Eth_SetRaw(args[4] == 'O' && args[5] == 'N');
+        printf("Raw frame socket %s.\r\n", args[5] == 'N' ? "on" : "off");
+        return;
+    }
+    Eth_Config_t cfg;
+    Eth_GetConfig(&cfg);
+    bool ok = true;
+    if (strcmp(args, "DHCP") == 0)
+    {
+        Eth_ConfigDefaults(&cfg);       /* DHCP, no fallback address */
+    }
+    else if (strncmp(args, "STATIC ", 7) == 0 || strncmp(args, "FALLBACK ", 9) == 0)
+    {
+        char text[80];
+        char *part[4] = { NULL, NULL, NULL, NULL };
+        bool is_static = (args[0] == 'S');
+        snprintf(text, sizeof(text), "%s", args + (is_static ? 7 : 9));
+        char *save = NULL;
+        uint8_t n = 0U;
+        for (char *p = strtok_r(text, " ", &save); p != NULL && n < 4U; p = strtok_r(NULL, " ", &save)) part[n++] = p;
+        Eth_Config_t next;
+        Eth_ConfigDefaults(&next);
+        next.mode = is_static ? ETH_MODE_STATIC : ETH_MODE_DHCP;
+        ok = n >= 3U && Cmd_ParseIp(part[0], next.ip) && Cmd_ParseIp(part[1], next.mask) &&
+             Cmd_ParseIp(part[2], next.gw) && (n < 4U || Cmd_ParseIp(part[3], next.dns));
+        if (ok && n < 4U) memcpy(next.dns, next.gw, 4);      /* most routers also answer DNS */
+        cfg = next;
+    }
+    else
+    {
+        ok = false;
+    }
+    const char *why = "usage: ETH DHCP | ETH STATIC ip mask gw [dns] | ETH FALLBACK ip mask gw [dns]";
+    if (ok && Eth_SetConfig(&cfg, &why))
+    {
+        printf("Ethernet setting stored.\r\n");
+        Eth_Print();
+    }
+    else
+    {
+        printf("ERROR: %s\r\n", why);
+    }
+}
+
 static void Cmd_Help(void)
 {
-    printf("Commands:\r\n");
-    printf("  AT     -- toggle the 1Hz sensor heartbeat print ON/OFF\r\n");
-    printf("  CHECK  -- full status report (I2C scan, devices, time, SD, relays)\r\n");
-    printf("  ERR    -- errors, recording state and ESP32 status\r\n");
-    printf("  ESPRESET -- reset the ESP32 now\r\n");
-    printf("  SDCOPY ALL -- copy all records held in flash to the SD card\r\n");
-    printf("  ESPAUTO 0|1 -- automatic ESP32 reset off/on\r\n");
-    printf("  INV    -- latest GoodWe inverter values\r\n");
-    printf("  IO     -- board analog and digital inputs\r\n");
-    printf("  RELAY n s -- set relay n (1..2) to s (0/1)\r\n");
-    printf("  LOG    -- record one row now\r\n");
-    printf("  SETTIME YYYY-MM-DD HH:MM:SS -- set the clock in local time (normally from ESP32 NTP)\r\n");
-    printf("  MB n hex -- raw Modbus request on RS485 channel n (1..3), CRC added automatically\r\n");
-    printf("  MBTEST -- run the built-in Modbus CRC/conversion self-test\r\n");
-    printf("  ERR    -- active error codes and history (ERR CLEAR resets them)\r\n");
-    printf("  HELP   -- this message\r\n");
+    printf("\r\nSTM32 console commands (type the word and press Enter, upper or lower case):\r\n");
+    printf("\r\n Network\r\n");
+    printf("  NET        which links are up (Wi-Fi, Ethernet, 4G), their IP addresses, who carries the data\r\n");
+    printf("  ETH        Ethernet status: state, IP, mask, gateway, DNS, MAC\r\n");
+    printf("  ETH DHCP                         get the address from the router (no fixed address)\r\n");
+    printf("  ETH STATIC ip mask gw [dns]      fixed address only, e.g. ETH STATIC 192.168.1.50 255.255.255.0 192.168.1.1\r\n");
+    printf("  ETH FALLBACK ip mask gw [dns]    router first, this address if the router does not answer\r\n");
+    printf("  ETH RAW ON | ETH RAW OFF  (debug) the raw socket that feeds the ESP32 bridge; OFF stops the ESP32 Ethernet\r\n");
+    printf("  ESPRESET   reset the ESP32 now        ESPAUTO 0|1   automatic ESP32 reset off / on\r\n");
+    printf("\r\n Status and errors\r\n");
+    printf("  ERR        (or HEALTH) last restart cause, active error codes, recording and ESP32 status\r\n");
+    printf("  ERR CLEAR  clear the error history\r\n");
+    printf("  CHECK      full report: I2C scan, devices, time, SD card, W5500, relays\r\n");
+    printf("  AT         switch the 1 Hz sensor print on / off\r\n");
+    printf("\r\n Data and devices\r\n");
+    printf("  IO         board analog and digital inputs        METER   power meter values\r\n");
+    printf("  INV        GoodWe inverter values                 LOG     record one row now\r\n");
+    printf("  RELAY n s  set relay n (1..2) to s (0 or 1)\r\n");
+    printf("  SDCOPY ALL copy every record held in flash to the SD card\r\n");
+    printf("  MB n hex   raw Modbus request on RS485 channel n (1..3), the CRC is added      MBTEST   Modbus self-test\r\n");
+    printf("\r\n Time\r\n");
+    printf("  SETTIME YYYY-MM-DD HH:MM:SS   set the clock in local time (normally it comes from the ESP32)\r\n");
+    printf("\r\n  HELP or ?  this list.  The ESP32 has its own console on its USB port: type HELP there.\r\n");
 }
 
 static void Dispatch(char *line)
@@ -417,6 +553,7 @@ static void Dispatch(char *line)
     else if (strcmp(line, "ERR") == 0 || strcmp(line, "HEALTH") == 0)
     {
         (void)DataLogger_CheckCard(); /* so the SD line shows the card's state now */
+        printf("\r\nSTM32 last restart: %s\r\n", ResetCause_Text());
         Health_Print();
         RESS_App_PrintLink();
         EspWatch_Print();
@@ -446,6 +583,14 @@ static void Dispatch(char *line)
     {
         Health_Clear();
         printf("OK\r\n");
+    }
+    else if (strcmp(line, "NET") == 0)
+    {
+        Cmd_Net();
+    }
+    else if (strcmp(line, "ETH") == 0 || strncmp(line, "ETH ", 4) == 0)
+    {
+        Cmd_Eth(line + 3);
     }
     else if (strcmp(line, "IO") == 0)
     {

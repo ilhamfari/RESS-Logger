@@ -19,6 +19,8 @@
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); exit(1); } } while (0)
 
 int hiwdg;
+volatile uint8_t g_trace_ring[24];
+volatile uint8_t g_trace_pos;
 SPI_HandleTypeDef hspi3;
 I2C_HandleTypeDef hi2c1;
 UART_HandleTypeDef huart1, huart2, huart3, huart6;

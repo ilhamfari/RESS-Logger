@@ -137,8 +137,8 @@ const lteCfg = { ip: "1", rssi: -50, mode: "m", board_id: "B", link_mode: 1, apn
 ctx.lteCfg = lteCfg;
 ctx.status = { sys: {}, lte: { st: "off" } };
 run("C=lteCfg;S=status;render()");
-assert(view().includes("<h1>4G / LTE</h1>") && view().includes('<option value="1" selected>Wi-Fi first, 4G as failover</option>'));
-assert(view().includes("switched off") && view().includes('id="apnman" hidden'));            // Wi-Fi first, but the module reports off
+assert(view().includes("<h1>4G / LTE</h1>") && view().includes('href="#links"') && !view().includes("Link mode"));
+assert(view().includes("switched off") && view().includes('id="apnman" hidden'));            // the module reports off
 assert(run("page()") === "lte");
 const live = (l) => { ctx.status.lte = l; return run("S=status;lteLive()"); };
 assert(live({ st: "starting" }).includes("Module starting"));
@@ -159,11 +159,110 @@ handlers.input({ target: { id: "", type: "text", value: "0", dataset: { lte: "ap
 assert.strictEqual(el("apnman").hidden, false);
 handlers.input({ target: { id: "", type: "text", value: "1", dataset: { lte: "apn_auto" } } });
 assert.strictEqual(el("apnman").hidden, true);
-const fields = { link_mode: "2", apn_auto: "0", apn: "internet", apn_user: "", apn_pass: "", apn_auth: "1" };
+const fields = { apn_auto: "0", apn: "internet", apn_user: "", apn_pass: "", apn_auth: "1" };
 ctx.document.querySelectorAll = () => Object.keys(fields).map((k) => ({ dataset: { lte: k }, value: fields[k] }));
 let lteBody = null;
 ctx.fetch = (url, opt) => { if (url === "/api/lte") lteBody = opt.body.toString(); return new Promise(() => {}); };
 click({ ltesave: "1" });
-assert.strictEqual(lteBody, "link_mode=2&apn_auto=0&apn=internet&apn_user=&apn_pass=&apn_auth=1");
+assert.strictEqual(lteBody, "apn_auto=0&apn=internet&apn_user=&apn_pass=&apn_auth=1");
+
+// Ethernet page: status from the STM32, DHCP with a fixed address as backup, saving
+ctx.location.hash = "#ethernet";
+ctx.status = { sys: {}, lte: { st: "off" } };
+const eth = { ok: true, st: 3, link: true, fallback: false, mode: 0, ip: "192.168.1.77", mask: "255.255.255.0", gw: "192.168.1.1",
+  dns: "192.168.1.1", set_ip: "0.0.0.0", set_mask: "0.0.0.0", set_gw: "0.0.0.0", set_dns: "0.0.0.0", mac: "02520A0B0C0D" };
+ctx.ethData = eth;
+run("C=lteCfg;S=status;ETH=ethData;render()");
+assert(run("page()") === "ethernet" && view().includes("<h1>Ethernet</h1>"));
+assert(view().includes("Connected (DHCP)") && view().includes("192.168.1.77") && view().includes("02:52:0A:0B:0C:0D"));
+assert(view().includes('data-eth="ip" maxlength="15" placeholder="192.168.1.50"') && !view().includes('value="0.0.0.0"'));   // "none" shows as empty
+assert(view().includes('<option value="0" selected>Automatic (DHCP), fixed address as backup</option>'));
+// no cable, router silent with the fixed address in use, no chip
+const ethLive = (e) => { ctx.ethData = Object.assign({}, eth, e); return run("ETH=ethData;ethLive()"); };
+assert(ethLive({ st: 1, link: false }).includes("No cable") && ethLive({ st: 1, link: false }).includes("not connected"));
+assert(ethLive({ st: 4, fallback: true }).includes("fixed address below is used") && ethLive({ st: 4 }).includes("Connected (fixed address)"));
+assert(ethLive({ st: 0 }).includes("No Ethernet chip found"));
+assert(ethLive({ st: 2 }).includes("Waiting for the router"));
+// the header chip shows the ESP32's own Ethernet address (the one to open), not the STM32 chip's
+ctx.status.eth = { st: 3, ip: "192.168.1.77" }; ctx.status.sys = Object.assign({}, ctx.status.sys, { eth_ip: "192.168.1.101" });
+run("S=status;ethChip()");
+assert(el("eth").textContent === "ETH 192.168.1.101" && el("eth").hidden === false);
+ctx.status.sys = Object.assign({}, ctx.status.sys, { eth_ip: "" }); run("S=status;ethChip()");
+assert.strictEqual(el("eth").hidden, true);
+// saving posts all four boxes
+el("ethmsg");
+handlers.input({ target: { id: "", type: "text", value: "1", dataset: { eth: "mode" } } });
+assert.strictEqual(el("ethmsg").textContent, "Unsaved changes");
+const ethFields = { mode: "1", ip: "192.168.1.50", mask: "255.255.255.0", gw: "192.168.1.1", dns: "" };
+ctx.document.querySelectorAll = () => Object.keys(ethFields).map((k) => ({ dataset: { eth: k }, value: ethFields[k] }));
+let ethBody = null;
+ctx.fetch = (url, opt) => { if (url === "/api/ethernet") ethBody = opt.body.toString(); return new Promise(() => {}); };
+click({ ethsave: "1" });
+assert.strictEqual(ethBody, "mode=1&ip=192.168.1.50&mask=255.255.255.0&gw=192.168.1.1&dns=");
+
+// the gateway's own address (the web page and MQTT): its own form, its own save, apart from the logger chip
+ctx.status = { sys: { eth_ip: "192.168.1.101", eth_dhcp: true }, lte: { st: "off" } };
+ctx.ethData = Object.assign({}, eth, { esp: { mode: 1, ip: "192.168.1.60", mask: "255.255.255.0", gw: "192.168.1.1", dns: "" } });
+run("C=lteCfg;S=status;ETH=ethData;render()");
+assert(view().includes("Gateway address (web page and MQTT)") && view().includes("Logger chip address") && view().includes("Logger chip status"));
+assert(view().includes("192.168.1.101") && view().includes('data-ee="ip"') && view().includes('value="192.168.1.60"'));
+assert(view().includes('<option value="1" selected>Fixed address</option>') && view().includes("open the new address"));
+handlers.input({ target: { id: "", type: "text", value: "1", dataset: { ee: "mode" } } });
+assert.strictEqual(el("eemsg").textContent, "Unsaved changes");
+const eeFields = { mode: "0", ip: "", mask: "", gw: "", dns: "" };
+ctx.document.querySelectorAll = () => Object.keys(eeFields).map((k) => ({ dataset: { ee: k }, value: eeFields[k] }));
+let eeBody = null;
+ctx.fetch = (url, opt) => { if (url === "/api/ethesp") eeBody = opt.body.toString(); return new Promise(() => {}); };
+click({ eesave: "1" });
+assert.strictEqual(eeBody, "mode=0&ip=&mask=&gw=&dns=");
+
+// Connection card on the dashboard: which links are up, with their addresses
+ctx.location.hash = "#dashboard";
+const sys = (o) => Object.assign({ fw: "1", board_id: "B", wifi_ssid: "Plant", rssi: -60, ip: "192.168.1.20", wifi_on: true, wifi_up: true,
+  wifi_ip: "192.168.1.20", ap_ip: "192.168.4.1", ap_clients: 1, mqtt: true, mqtt_srv: "b:1", seq: 1, epoch: 0, stm_age: 1 }, o);
+const card = (sy, extra) => { ctx.status = Object.assign({ sys: sy, modbus: [], relays: {}, io: [] }, extra); return run("S=status;connectionCard()"); };
+let c1 = card(sys({ via: "Ethernet", eth_up: true, eth_ip: "192.168.1.101", eth_dhcp: true }), { eth: { st: 3, ip: "192.168.1.77" }, lte: { st: "off" } });
+assert(c1.includes("192.168.1.20") && c1.includes("192.168.1.101") && c1.includes("logger chip 192.168.1.77") && c1.includes("192.168.4.1"));
+assert(c1.includes("1 connected") && c1.includes("(DHCP)") && c1.includes(">Ethernet<") && c1.includes("Ethernet is used first"));
+// only a cable, no Wi-Fi: data goes out over Ethernet
+let c0 = card(sys({ wifi_up: false, wifi_ip: "", via: "Ethernet", eth_up: true, eth_ip: "192.168.1.101", eth_dhcp: false }), { eth: { st: 3, ip: "192.168.1.77" }, lte: { st: "off" } });
+assert(c0.includes("Not connected") && c0.includes("(fixed)") && !c0.includes("nothing connected"));
+// address but the router does not answer yet
+let cw = card(sys({ via: "Wi-Fi", eth_up: false, eth_ip: "192.168.1.101" }), { eth: { st: 3, ip: "192.168.1.77" }, lte: { st: "off" } });
+assert(cw.includes("No answer from the router") && cw.includes(">Wi-Fi<"));
+let c2 = card(sys({ wifi_on: false, wifi_up: false, wifi_ip: "", mqtt: false, via: "none" }), { lte: { st: "off" } });
+assert(c2.includes("switched off in Settings") && c2.includes("nothing connected") && c2.includes("no report from the logger"));
+let c3 = card(sys({ wifi_up: false, wifi_ip: "", mqtt: false }), { eth: { st: 1, ip: "0.0.0.0" }, lte: { st: "ready", ok: true, op: "Telkomsel" } });
+assert(c3.includes("Not connected") && c3.includes("No cable") && c3.includes("Telkomsel") && c3.includes("nothing connected"));
+// Ethernet paused because there is no internet behind the cable
+let cp = card(sys({ via: "Wi-Fi", eth_up: false, eth_ip: "192.168.1.101", eth_hold: 480, eth_why: 2 }), { eth: { st: 3, ip: "192.168.1.77" }, lte: { st: "off" } });
+assert(cp.includes("Paused") && cp.includes("no internet through the cable") && cp.includes("back in 8 min"));
+let cq = card(sys({ via: "Wi-Fi", eth_up: false, eth_ip: "192.168.1.101", eth_hold: 40, eth_why: 1 }), { eth: { st: 3, ip: "192.168.1.77" }, lte: { st: "off" } });
+assert(cq.includes("the router did not answer") && cq.includes("back in 40 s"));
+// Settings only points to the Links page
+ctx.location.hash = "#settings";
+run("C={ip:'1',rssi:-50,mode:'m',board_id:'B',wifi_on:true,tz:0,wifi_ssid:'x',csrf:'x'};render()");
+assert(view().includes('href="#links"') && !view().includes('data-wifi="1"'));
+// Links: Ethernet always on and first, a switch each for Wi-Fi and 4G, the link in use marked
+ctx.location.hash = "#links";
+const linksStatus = (o, l) => { ctx.status = { sys: sys(o), eth: { st: 3, ip: "192.168.1.77" }, lte: l || { st: "off" }, modbus: [], relays: {}, io: [] }; run("C={ip:'1',rssi:-50,mode:'m',board_id:'B',wifi_on:true,tz:0,wifi_ssid:'x',csrf:'x'};S=status;render()"); return view(); };
+let lk = linksStatus({ via: "Ethernet", eth_up: true, eth_ip: "192.168.1.101", eth_dhcp: true, lte_on: false });
+assert(lk.includes("<h1>Links</h1>") && lk.includes("always on") && lk.includes('data-wifi="1"') && lk.includes('data-lte4g="1"'));
+assert(lk.indexOf("<td>Ethernet</td>") > 0 && lk.indexOf("<td>Ethernet</td>") < lk.indexOf("<td>Wi-Fi</td>") && lk.indexOf("<td>Wi-Fi</td>") < lk.indexOf("<td>4G</td>"));
+assert.strictEqual((lk.match(/In use/g) || []).length, 1);
+assert(lk.indexOf("In use") < lk.indexOf("<td>Wi-Fi</td>") && lk.includes("192.168.1.101") && !lk.includes('data-eth'));
+let lw = linksStatus({ via: "Wi-Fi", eth_up: false, eth_ip: "", eth_hold: 0, lte_on: true }, { st: "ready", ok: true, op: "Telkomsel", read: true });
+assert(lw.indexOf("In use") > lw.indexOf("<td>Wi-Fi</td>") && lw.indexOf("In use") < lw.indexOf("<td>4G</td>") && lw.includes("Telkomsel") && lw.includes("Registered"));
+assert(lw.includes('aria-checked="true"') && lw.includes("data over 4G is not built yet"));
+let lo = linksStatus({ via: "none", wifi_on: false, wifi_up: false, wifi_ip: "", lte_on: false });
+assert(lo.includes("OFF") && !lo.includes("In use"));
+// the Wi-Fi switch and the 4G switch
+linksStatus({ via: "Ethernet", eth_up: true, eth_ip: "192.168.1.101", lte_on: false });
+let wifiBody = null, lteSwBody = null;
+ctx.fetch = (url, opt) => { if (url === "/api/wifi") wifiBody = opt.body.toString(); if (url === "/api/link4g") lteSwBody = opt.body.toString(); return Promise.resolve({ ok: true }); };
+click({ wifi: "1" });
+assert.strictEqual(wifiBody, "on=0");
+click({ lte4g: "1" });
+assert.strictEqual(lteSwBody, "on=1");
 
 console.log("web page checks ok");

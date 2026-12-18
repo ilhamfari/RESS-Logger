@@ -1,7 +1,7 @@
 """Build and run the PC tests. No board is needed.
 
     python run_all.py                    all tests
-    python run_all.py clock web          only these (clock, inputs, flash_queue, two_chips, web)
+    python run_all.py clock web          only these (clock, inputs, flash_queue, ethernet, two_chips, link, web)
 
 Needs: a C compiler from "pip install ziglang" (or set ZIG to a zig.exe), Node 22
 or newer, Google Chrome (or set CHROME), and one ESP32 build so that the
@@ -38,7 +38,7 @@ def clock():
     out = fresh("clock")
     run([sys.executable, "-I", HERE / "clock/make.py"], out)
     sources = ("ress_app ds3231 datalogger esp_bridge flash_queue settings_store configurable_modbus modbus_core "
-               "ress_sensors ads1115")
+               "ress_sensors ads1115 eth_bridge")
     run(ZIG + ["cc", "-std=gnu11", "-O1", "-I.", HERE / "clock/test.c"]
         + [s + ".c" for s in sources.split()] + ["-o", "t.exe"], out)
     for scenario in "rtc_only drift rtc_late rtc_unset no_rtc_chip zone settime inputs".split():
@@ -51,6 +51,17 @@ def inputs():
     run([sys.executable, "-I", HERE / "clock/make.py"], out)        # same stand-ins
     run(ZIG + ["cc", "-std=gnu11", "-O1", "-I.", HERE / "inputs/test.c", "ress_sensors.c", "ads1115.c",
                "-o", "t.exe"], out)
+    run([out / "t.exe"], out)
+
+
+def ethernet():
+    """Ethernet: cable in and out, DHCP, fixed address as backup, setting checks."""
+    out = fresh("ethernet")
+    run([sys.executable, "-I", HERE / "ethernet/make.py"], out)
+    lib = PROJECT / "Drivers/W5500/ioLibrary_Driver"
+    run(ZIG + ["cc", "-std=gnu11", "-O1", "-I.", f"-I{lib / 'Ethernet'}", f"-I{lib / 'Ethernet/W5500'}",
+               f"-I{lib / 'Internet/DHCP'}", "-D_WIZCHIP_=W5500", HERE / "ethernet/test.c", "ethernet.c", "eth_raw.c",
+               "eth_bridge.c", "-o", "t.exe"], out)
     run([out / "t.exe"], out)
 
 
@@ -69,13 +80,14 @@ def two_chips():
     out = fresh("two_chips")
     run([sys.executable, "-I", HERE / "two_chips/make.py"], out)
     objects = []
-    for name in "configurable_modbus esp_bridge flash_queue modbus_core settings_store ress_sensors ads1115".split():
+    for name in "configurable_modbus esp_bridge flash_queue modbus_core settings_store ress_sensors ads1115 eth_bridge".split():
         run(ZIG + ["cc", "-std=gnu11", "-O1", "-Istm", "-c", f"stm/{name}.c", "-o", f"{name}.o"], out)
         objects.append(f"{name}.o")
     run(ZIG + ["cc", "-std=gnu11", "-O1", "-Istm", "-c", HERE / "two_chips/stm_shim.c", "-o", "shim.o"], out)
     for source, obj in (("esp/modbus_config.cpp", "modbus_config.o"), ("esp/stm32_uart.cpp", "stm32_uart.o"),
                         ("esp/io_config.cpp", "io_config.o"), ("esp/backup_blob.cpp", "backup_blob.o"),
                         ("esp/nvs_config.cpp", "nvs_config.o"), ("esp/restore.cpp", "restore.o"),
+                        ("esp/eth_frames.cpp", "eth_frames.o"),
                         (HERE / "two_chips/test.cpp", "test.o")):
         run(ZIG + ["c++", "-std=gnu++17", "-O1", "-DARDUINOJSON_POSITIVE_EXPONENTIATION_THRESHOLD=1e9",
                    "-Iesp", f"-I{JSON_LIB}", "-c", source, "-o", obj], out)
@@ -99,7 +111,16 @@ def web():
     run([NODE, HERE / "web/browser.js", PAGE, out / "dump.json"], out)
 
 
-TESTS = {"clock": clock, "inputs": inputs, "flash_queue": flash_queue, "two_chips": two_chips, "web": web}
+def link():
+    """Link choice: Ethernet first, failover to Wi-Fi when the cable has no internet, the 4G switch."""
+    out = fresh("link")
+    run(ZIG + ["c++", "-std=gnu++17", "-include", "Arduino.h", f"-I{HERE / 'link/stub'}", f"-I{PROJECT / 'ESP32/include'}",
+               HERE / "link/test.cpp", PROJECT / "ESP32/src/net_link.cpp", "-o", "t.exe"], out)
+    run([out / "t.exe"], out)
+
+
+TESTS = {"clock": clock, "inputs": inputs, "flash_queue": flash_queue, "ethernet": ethernet, "two_chips": two_chips,
+         "link": link, "web": web}
 
 if __name__ == "__main__":
     failed = []

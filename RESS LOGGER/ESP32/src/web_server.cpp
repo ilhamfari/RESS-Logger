@@ -4,6 +4,8 @@
 #include "mqtt_client.h"
 #include "stm32_uart.h"
 #include "gateway_wifi.h"
+#include "eth_netif.h"
+#include "net_link.h"
 #include "ota_manager.h"
 #include "ec200.h"
 #include "ec200_parse.h"
@@ -60,6 +62,11 @@ void WebServerManager::init(SystemConfig &cfg, ModbusSystemConfig &modbusCfg, Io
     s_server.on("/update", HTTP_GET, handleApp);
     s_server.on("/settings", HTTP_POST, handleSaveSettings);
     s_server.on("/api/lte", HTTP_POST, handleSaveLte);
+    s_server.on("/api/wifi", HTTP_POST, handleSaveWifiSwitch);
+    s_server.on("/api/ethernet", HTTP_GET, handleApiEthernet);
+    s_server.on("/api/ethernet", HTTP_POST, handleSaveEthernet);
+    s_server.on("/api/ethesp", HTTP_POST, handleSaveEthEsp);
+    s_server.on("/api/link4g", HTTP_POST, handleSaveLink4g);
     s_server.on("/modbus", HTTP_POST, handleSaveModbus);
     s_server.on("/relay", HTTP_POST, handleRelayToggle);
     s_server.on("/restart", HTTP_POST, handleRestart);
@@ -98,16 +105,27 @@ void WebServerManager::handleApp() {
 
 /* ---------- gateway settings ---------- */
 
+/* The address of the link that carries the data: Ethernet, else Wi-Fi, else the setup Wi-Fi. */
+static String activeIp() {
+    const EthNet::Info e = EthNet::info();
+    switch (NetLink::via()) {
+    case NetLink::Via::ETHERNET: return String(e.ip);
+    case NetLink::Via::WIFI: return WiFi.localIP().toString();
+    default: return WiFi.softAPIP().toString();
+    }
+}
+
 void WebServerManager::handleApiConfig() {
     const bool is_sta = (WiFi.status() == WL_CONNECTED);
     JsonDocument doc;
     doc["fw"] = FIRMWARE_VERSION;
-    doc["ip"] = is_sta ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+    doc["ip"] = activeIp();
     doc["rssi"] = is_sta ? WiFi.RSSI() : 0;
     doc["mode"] = is_sta ? "AP + Station (Connected)"
                          : (GatewayWiFi::isConnecting() ? "AP + Station (Connecting)"
                                                         : "AP + Station (Retry Wait)");
     doc["wifi_ssid"] = s_pcfg->wifi_ssid;
+    doc["wifi_on"] = GatewayWiFi::stationEnabled();
     doc["mqtt_server"] = s_pcfg->mqtt_server;
     doc["mqtt_port"] = s_pcfg->mqtt_port;
     doc["board_id"] = s_pcfg->board_id;
@@ -194,7 +212,8 @@ static bool plainText(const String &s, size_t max_len, bool allow_space_like) {
 
 /* 4G / LTE settings. They apply without a restart. */
 void WebServerManager::handleSaveLte() {
-    const long mode = s_server.hasArg("link_mode") ? s_server.arg("link_mode").toInt() : -1;
+    // The link switches moved to the Links page: this form only brings the APN. A missing link_mode keeps the switch.
+    const long mode = s_server.hasArg("link_mode") ? s_server.arg("link_mode").toInt() : s_pcfg->link_mode;
     if (mode < LINK_WIFI_ONLY || mode > LINK_LTE_ONLY) {
         s_server.send(400, "text/plain", "Unknown link mode");
         return;
@@ -231,6 +250,106 @@ void WebServerManager::handleSaveLte() {
     Restore::settingsChanged();       // backup in the STM32 EEPROM
     s_server.send(200, "application/json", "{\"ok\":true}");
     EC200::setLinkMode(s_pcfg->link_mode);  /* may take a moment when the module is switched off */
+}
+
+/* Connect to the router or not. The setup access point stays on either way. */
+void WebServerManager::handleSaveWifiSwitch() {
+    if (!s_server.hasArg("on") || (s_server.arg("on") != "0" && s_server.arg("on") != "1")) {
+        s_server.send(400, "text/plain", "Unknown value");
+        return;
+    }
+    if (!GatewayWiFi::switchStation(*s_pcfg, s_server.arg("on") == "1")) {
+        s_server.send(500, "text/plain", "Could not store the setting");
+        return;
+    }
+    s_server.send(200, "application/json", "{\"ok\":true}");
+}
+
+/* The Ethernet setting lives in the STM32 EEPROM: read and written through it. */
+void WebServerManager::handleApiEthernet() {
+    STM32UARTBridge::EthernetStatus e;
+    JsonDocument doc;
+    {   // the gateway's own address (stored here and in the STM32 backup), not the STM32 chip's
+        JsonObject esp = doc["esp"].to<JsonObject>();
+        esp["mode"] = s_pcfg->eth_mode;
+        esp["ip"] = s_pcfg->eth_ip;
+        esp["mask"] = s_pcfg->eth_mask;
+        esp["gw"] = s_pcfg->eth_gw;
+        esp["dns"] = s_pcfg->eth_dns;
+    }
+    if (!STM32UARTBridge::ethernetGet(e)) {
+        doc["ok"] = false;
+        sendJson(doc);
+        return;
+    }
+    doc["ok"] = true;
+    doc["st"] = e.state;
+    doc["link"] = e.link;
+    doc["fallback"] = e.fallback;
+    doc["mode"] = e.mode;
+    doc["ip"] = e.ip;
+    doc["mask"] = e.mask;
+    doc["gw"] = e.gw;
+    doc["dns"] = e.dns;
+    doc["set_ip"] = e.set_ip;
+    doc["set_mask"] = e.set_mask;
+    doc["set_gw"] = e.set_gw;
+    doc["set_dns"] = e.set_dns;
+    doc["mac"] = e.mac;
+    sendJson(doc);
+}
+
+/* Only digits and dots, at most 15 characters: the STM32 checks the rest. */
+static bool ipText(const String &s) {
+    if (s.length() > 15) return false;
+    for (size_t i = 0; i < s.length(); ++i)
+        if (!((s[i] >= '0' && s[i] <= '9') || s[i] == '.')) return false;
+    return true;
+}
+
+void WebServerManager::handleSaveEthernet() {
+    const long mode = s_server.hasArg("mode") ? s_server.arg("mode").toInt() : -1;
+    const String ip = s_server.arg("ip"), mask = s_server.arg("mask"), gw = s_server.arg("gw"), dns = s_server.arg("dns");
+    if (mode < 0 || mode > 1 || !ipText(ip) || !ipText(mask) || !ipText(gw) || !ipText(dns)) {
+        s_server.send(400, "text/plain", "Use addresses like 192.168.1.50");
+        return;
+    }
+    String reason;
+    if (!STM32UARTBridge::ethernetSet(static_cast<uint8_t>(mode), ip.c_str(), mask.c_str(), gw.c_str(),
+                                      dns.c_str(), reason)) {
+        s_server.send(400, "text/plain", reason);
+        return;
+    }
+    s_server.send(200, "application/json", "{\"ok\":true}");
+}
+
+/* The gateway's own Ethernet address (the web page and MQTT). Stored in NVS and in the STM32 backup. */
+void WebServerManager::handleSaveEthEsp() {
+    const long mode = s_server.hasArg("mode") ? s_server.arg("mode").toInt() : -1;
+    const String ip = s_server.arg("ip"), mask = s_server.arg("mask"), gw = s_server.arg("gw"), dns = s_server.arg("dns");
+    if (mode < 0 || mode > 1 || !ipText(ip) || !ipText(mask) || !ipText(gw) || !ipText(dns)) {
+        s_server.send(400, "text/plain", "Use addresses like 192.168.1.50");
+        return;
+    }
+    const char *why = "";
+    if (!EthNet::setConfig(*s_pcfg, static_cast<uint8_t>(mode), ip.c_str(), mask.c_str(), gw.c_str(), dns.c_str(), &why)) {
+        s_server.send(400, "text/plain", why);
+        return;
+    }
+    s_server.send(200, "application/json", "{\"ok\":true}");
+}
+
+/* The 4G switch of the Links page. Ethernet has none (always on); Wi-Fi has /api/wifi. */
+void WebServerManager::handleSaveLink4g() {
+    if (!s_server.hasArg("on") || (s_server.arg("on") != "0" && s_server.arg("on") != "1")) {
+        s_server.send(400, "text/plain", "Unknown value");
+        return;
+    }
+    if (!NetLink::switchLte(*s_pcfg, s_server.arg("on") == "1")) {
+        s_server.send(500, "text/plain", "Could not store the setting");
+        return;
+    }
+    s_server.send(200, "application/json", "{\"ok\":true}");
 }
 
 void WebServerManager::handleRestart() {
@@ -281,7 +400,22 @@ void WebServerManager::handleApiStatus() {
     sys["board_id"] = s_pcfg->board_id;
     sys["wifi_ssid"] = is_sta ? s_pcfg->wifi_ssid : ("AP: " DEFAULT_AP_SSID);
     sys["rssi"] = is_sta ? WiFi.RSSI() : 0;
-    sys["ip"] = is_sta ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+    sys["ip"] = activeIp();
+    sys["via"] = NetLink::viaName();                     // "Ethernet", "Wi-Fi" or "none"
+    {
+        const EthNet::Info e = EthNet::info();           // the ESP32's own Ethernet address (web, MQTT)
+        sys["eth_up"] = EthNet::usable();
+        sys["eth_ip"] = e.has_ip ? e.ip : "";
+        sys["eth_dhcp"] = e.dhcp;
+        sys["eth_hold"] = e.hold_s;                      // seconds Ethernet is paused; 0 = not paused
+        sys["eth_why"] = e.hold_why;                     // 1 gateway silent, 2 no internet through the cable
+        sys["lte_on"] = NetLink::lteEnabled(*s_pcfg);    // the 4G switch
+    }
+    sys["wifi_on"] = GatewayWiFi::stationEnabled();      // false: switched off by the user
+    sys["wifi_up"] = GatewayWiFi::isConnected();
+    sys["wifi_ip"] = GatewayWiFi::isConnected() ? WiFi.localIP().toString() : String("");
+    sys["ap_ip"] = WiFi.softAPIP().toString();
+    sys["ap_clients"] = WiFi.softAPgetStationNum();
     sys["mqtt"] = MQTTManager::isConnected();
     char server[160];
     snprintf(server, sizeof(server), "%s:%u", s_pcfg->mqtt_server, s_pcfg->mqtt_port);
@@ -313,6 +447,15 @@ void WebServerManager::handleApiStatus() {
         lte["plmn"] = in.plmn;
         lte["rev"] = in.rev;
         lte["read"] = in.updated_ms != 0;
+    }
+
+    /* The cable is on the STM32; its state and its own (W5500) address come with every heartbeat answer. */
+    uint8_t eth_state = 0;
+    char eth_ip[16];
+    if (STM32UARTBridge::ethernetLive(eth_state, eth_ip)) {
+        JsonObject eth = doc["eth"].to<JsonObject>();
+        eth["st"] = eth_state;
+        eth["ip"] = eth_ip;
     }
 
     JsonObject rel = doc["relays"].to<JsonObject>();

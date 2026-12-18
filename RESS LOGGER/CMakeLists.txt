@@ -57,7 +57,10 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Core/Src/w25q16.c
     Core/Src/sd_spi.c
     Core/Src/w5500_port.c
-    Core/Src/w5500_app.c
+    Core/Src/ethernet.c
+    Core/Src/eth_raw.c
+    Core/Src/eth_bridge.c
+    Core/Src/reset_cause.c
     Core/Src/ress_util.c
     Core/Src/modbus_master.c
     Core/Src/configurable_modbus.c

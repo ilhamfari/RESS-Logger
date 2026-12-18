@@ -8,10 +8,11 @@
 // stops), a status line every minute and the ERR serial command.
 namespace GatewayStatus {
 
-void init(const SystemConfig &cfg, const ModbusSystemConfig &modbus);
+void init(SystemConfig &cfg, const ModbusSystemConfig &modbus);
 void process();  // from loop(): heartbeat, status line, serial command
 void tick();     // heartbeat only: call from long blocking work
 void notePublish(bool ok, uint32_t seq);
+void printConnections();   // console NET: which links are up, their addresses, who carries the data
 const char *resetReasonText();
 
 }  // namespace GatewayStatus

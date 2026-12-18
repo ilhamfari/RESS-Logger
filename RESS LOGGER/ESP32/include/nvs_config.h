@@ -5,6 +5,7 @@
 struct SystemConfig {
     char wifi_ssid[64];
     char wifi_pass[64];
+    bool wifi_enabled;     // false: do not connect to the router (the setup access point stays on)
 
     char mqtt_server[128];
     uint16_t mqtt_port;
@@ -29,6 +30,14 @@ struct SystemConfig {
     char apn[48];
     char apn_user[32];
     char apn_pass[32];
+
+    /* The gateway's own address on the Ethernet cable (the web page and MQTT use it). Not the address of
+     * the STM32's Ethernet chip, which is stored in the STM32. */
+    uint8_t eth_mode;      // 0 = DHCP, 1 = fixed address
+    char eth_ip[16];
+    char eth_mask[16];
+    char eth_gw[16];
+    char eth_dns[16];
 
     /* Counts the saves the user made on the web page. 0 = never saved, never
      * restored: the factory defaults. It decides which copy is newer, this one

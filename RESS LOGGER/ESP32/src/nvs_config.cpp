@@ -22,6 +22,7 @@ void NVSConfigManager::resetDefaults(SystemConfig &cfg) {
     memset(&cfg, 0, sizeof(SystemConfig));
     strlcpy(cfg.wifi_ssid, DEFAULT_WIFI_SSID, sizeof(cfg.wifi_ssid));
     strlcpy(cfg.wifi_pass, DEFAULT_WIFI_PASS, sizeof(cfg.wifi_pass));
+    cfg.wifi_enabled = true;
 
     strlcpy(cfg.mqtt_server, DEFAULT_MQTT_SERVER, sizeof(cfg.mqtt_server));
     cfg.mqtt_port = DEFAULT_MQTT_PORT;
@@ -54,6 +55,12 @@ bool NVSConfigManager::loadConfig(SystemConfig &cfg) {
 
     s_prefs.getString("w_ssid", cfg.wifi_ssid, sizeof(cfg.wifi_ssid));
     s_prefs.getString("w_pass", cfg.wifi_pass, sizeof(cfg.wifi_pass));
+    cfg.wifi_enabled = s_prefs.getBool("wifi_on", true);   // not there before: on
+    cfg.eth_mode = s_prefs.getUChar("e_mode", 0);           // not there before: DHCP
+    s_prefs.getString("e_ip", cfg.eth_ip, sizeof(cfg.eth_ip));
+    s_prefs.getString("e_mask", cfg.eth_mask, sizeof(cfg.eth_mask));
+    s_prefs.getString("e_gw", cfg.eth_gw, sizeof(cfg.eth_gw));
+    s_prefs.getString("e_dns", cfg.eth_dns, sizeof(cfg.eth_dns));
 
     s_prefs.getString("m_srv", cfg.mqtt_server, sizeof(cfg.mqtt_server));
     cfg.mqtt_port = s_prefs.getUShort("m_port", DEFAULT_MQTT_PORT);
@@ -122,6 +129,12 @@ bool NVSConfigManager::saveConfig(const SystemConfig &cfg) {
     s_prefs.putBool("initialized", true);
     s_prefs.putString("w_ssid", cfg.wifi_ssid);
     s_prefs.putString("w_pass", cfg.wifi_pass);
+    s_prefs.putBool("wifi_on", cfg.wifi_enabled);
+    s_prefs.putUChar("e_mode", cfg.eth_mode);
+    s_prefs.putString("e_ip", cfg.eth_ip);
+    s_prefs.putString("e_mask", cfg.eth_mask);
+    s_prefs.putString("e_gw", cfg.eth_gw);
+    s_prefs.putString("e_dns", cfg.eth_dns);
 
     s_prefs.putString("m_srv", cfg.mqtt_server);
     s_prefs.putUShort("m_port", cfg.mqtt_port);

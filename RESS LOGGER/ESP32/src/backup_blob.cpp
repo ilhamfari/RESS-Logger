@@ -9,7 +9,9 @@ constexpr uint8_t MAGIC_NAMES[4] = {'N', 'M', 'S', '1'};
 enum Tag : uint8_t {
     T_WIFI_SSID = 1, T_WIFI_PASS, T_MQTT_SERVER, T_MQTT_PORT, T_BOARD_ID, T_MQTT_USER, T_MQTT_PASS,
     T_INTERVAL, T_TZ, T_TOPIC_TELEMETRY, T_TOPIC_STATUS, T_TOPIC_CMD, T_OTA_URL, T_LINK_MODE,
-    T_APN_AUTO, T_APN_AUTH, T_APN, T_APN_USER, T_APN_PASS
+    T_APN_AUTO, T_APN_AUTH, T_APN, T_APN_USER, T_APN_PASS,
+    T_WIFI_ENABLED,         // added 18 Dec 2026
+    T_ETH_MODE, T_ETH_IP, T_ETH_MASK, T_ETH_GW, T_ETH_DNS      // gateway Ethernet address, added 18 Dec 2026
 };
 
 struct Writer {
@@ -117,6 +119,13 @@ size_t BackupBlob::buildNet(const SystemConfig &c, uint8_t *out, size_t cap) {
     w.tlvText(T_APN, c.apn, sizeof(c.apn));
     w.tlvText(T_APN_USER, c.apn_user, sizeof(c.apn_user));
     w.tlvText(T_APN_PASS, c.apn_pass, sizeof(c.apn_pass));
+    const uint8_t wifi_on = c.wifi_enabled ? 1 : 0;
+    w.tlv(T_WIFI_ENABLED, &wifi_on, 1);
+    w.tlv(T_ETH_MODE, &c.eth_mode, 1);
+    w.tlvText(T_ETH_IP, c.eth_ip, sizeof(c.eth_ip));
+    w.tlvText(T_ETH_MASK, c.eth_mask, sizeof(c.eth_mask));
+    w.tlvText(T_ETH_GW, c.eth_gw, sizeof(c.eth_gw));
+    w.tlvText(T_ETH_DNS, c.eth_dns, sizeof(c.eth_dns));
     return w.ok ? w.pos : 0;
 }
 
@@ -153,6 +162,12 @@ bool BackupBlob::parseNet(const uint8_t *data, size_t size, SystemConfig &c) {
         case T_APN: ok = copyText(t.apn, sizeof(t.apn), v, n); break;
         case T_APN_USER: ok = copyText(t.apn_user, sizeof(t.apn_user), v, n); break;
         case T_APN_PASS: ok = copyText(t.apn_pass, sizeof(t.apn_pass), v, n); break;
+        case T_WIFI_ENABLED: ok = n == 1; if (ok) t.wifi_enabled = v[0] != 0; break;
+        case T_ETH_MODE: ok = n == 1 && v[0] <= 1; if (ok) t.eth_mode = v[0]; break;
+        case T_ETH_IP: ok = copyText(t.eth_ip, sizeof(t.eth_ip), v, n); break;
+        case T_ETH_MASK: ok = copyText(t.eth_mask, sizeof(t.eth_mask), v, n); break;
+        case T_ETH_GW: ok = copyText(t.eth_gw, sizeof(t.eth_gw), v, n); break;
+        case T_ETH_DNS: ok = copyText(t.eth_dns, sizeof(t.eth_dns), v, n); break;
         default: break;              // a tag from a newer firmware: skipped
         }
         if (!ok) return false;

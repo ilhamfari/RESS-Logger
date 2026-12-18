@@ -9,15 +9,15 @@ os.makedirs('esp', exist_ok=True)
 
 for f in ('Inc/esp_bridge.h', 'Inc/esp_watch.h', 'Inc/configurable_modbus.h', 'Inc/modbus_master.h',
           'Inc/modbus_core.h', 'Inc/ress_snapshot.h', 'Inc/flash_queue.h', 'Inc/w25q16.h',
-          'Inc/settings_store.h', 'Inc/at24c256.h', 'Inc/ress_sensors.h', 'Inc/ads1115.h',
-          'Src/ress_sensors.c', 'Src/ads1115.c',
+          'Inc/settings_store.h', 'Inc/eth_config.h', 'Inc/trace.h', 'Inc/at24c256.h', 'Inc/ress_sensors.h', 'Inc/ads1115.h',
+          'Src/ress_sensors.c', 'Src/ads1115.c', 'Inc/eth_bridge.h', 'Src/eth_bridge.c',
           'Src/esp_bridge.c', 'Src/configurable_modbus.c', 'Src/settings_store.c',
           'Src/flash_queue.c', 'Src/modbus_core.c'):
     shutil.copy(ROOT + 'Core/' + f, 'stm/' + f.split('/')[1])
 for f in ('include/modbus_config.h', 'include/stm32_uart.h', 'src/modbus_config.cpp', 'src/stm32_uart.cpp',
           'include/io_config.h', 'src/io_config.cpp', 'include/config.h', 'include/nvs_config.h',
           'src/nvs_config.cpp', 'include/backup_blob.h', 'src/backup_blob.cpp', 'include/restore.h',
-          'include/restore_logic.h', 'src/restore.cpp'):
+          'include/restore_logic.h', 'src/restore.cpp', 'include/eth_frames.h', 'src/eth_frames.cpp'):
     shutil.copy(ROOT + 'ESP32/' + f, 'esp/' + f.split('/')[1])
 
 stm = {

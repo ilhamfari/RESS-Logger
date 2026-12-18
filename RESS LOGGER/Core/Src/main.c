@@ -30,6 +30,10 @@
 /* USER CODE BEGIN Includes */
 #include "at_console.h"
 #include "w5500_port.h"
+#include "ethernet.h"
+#include "reset_cause.h"
+#include "trace.h"
+#include "esp_bridge.h"
 #include "ress_app.h"
 #include "relay.h"
 /* USER CODE END Includes */
@@ -81,6 +85,7 @@ int main(void)
 
   /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
   HAL_Init();
+  ResetCause_Capture();     /* before anything can reset again: shown by the console command ERR */
 
   /* USER CODE BEGIN Init */
 
@@ -110,6 +115,13 @@ int main(void)
   W5500_Port_Init();
   RESS_App_Init();          /* Relay_Init(): all relays OFF */
   Relay_Restore();          /* then restore the last saved state */
+  /* Ethernet connects by itself whenever a cable with a link is plugged in. */
+  Eth_Init();
+  {
+    static const ESP_EthHooks_t eth_hooks = { Eth_FormatStatus, Eth_SetConfig, Eth_FormatStatSuffix, Eth_RawSend };
+    ESP_Bridge_SetEthHooks(&eth_hooks);
+    Eth_SetFrameSink(ESP_Bridge_SendEthFrame);
+  }
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -120,8 +132,26 @@ int main(void)
 
     /* USER CODE BEGIN 3 */
     HAL_IWDG_Refresh(&hiwdg);
+    Trace_Mark(TR_LOOP_CONSOLE);
     AT_Console_Process();
+    Trace_Mark(TR_LOOP_APP);
     RESS_App_Process();
+    Trace_Mark(TR_LOOP_ETH);
+    Eth_Process();
+    Trace_Mark(TR_LOOP_END);
+    /* The console is usually opened a few seconds after a restart, and ERR cannot
+     * answer if the board restarts again: say why it restarted, twice. */
+    {
+        static uint8_t announced;
+        uint32_t now = HAL_GetTick();
+        if ((announced == 0U && now > 7000U) || (announced == 1U && now > 20000U))
+        {
+            announced++;
+            char trail[96];
+            printf("\r\n[BOOT   ] last restart: %s\r\n", ResetCause_Text());
+            printf("[BOOT   ] steps before it (oldest first): %s\r\n", ResetCause_Trace(trail, sizeof(trail)));
+        }
+    }
   }
   /* USER CODE END 3 */
 }

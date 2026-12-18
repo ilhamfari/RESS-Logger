@@ -59,6 +59,7 @@ flowchart LR
 - The two processors talk over UART at 460800 baud, in frames `$payload*XX`.
 - MQTT uses payload contract version 3 with QoS 1, on topics `ress/{BoardID}/telemetry`, `/status`, `/cmd` and `/cmd/ack`.
 - The ESP32 keeps the Modbus setup, input setup and device templates. The STM32 keeps its own copy of the setup in EEPROM.
+- Ethernet (W5500) is on the STM32. It passes raw Ethernet frames to the ESP32, which gets its own Ethernet interface (own MAC and IP); the web page and MQTT then work over Ethernet with one web server and one MQTT client. The STM32 keeps recording without the ESP32.
 - The STM32 EEPROM also holds a backup of everything else the user sets on the ESP32 (Wi-Fi, broker, board ID, topics, interval, time zone, 4G, and the names and units of devices, points and inputs). A replaced ESP32 takes it all back; it never overwrites it with defaults.
 
 ## 4. Requirements
@@ -98,7 +99,8 @@ Every requirement is a must unless it is marked (should) or (could). These prior
 | G2 | Switch 2 relays from web page, MQTT and USB; restore them after restart | The relay changes and the server gets a reply | Built |
 | G3 | Turn the GoodWe inverter off, on and restart from MQTT | The inverter changes state and a reply is sent | Built |
 | G4 | Up to 10 commands per board, relays and Modbus writes (should) | 10 commands can be set up and run | Not built |
-| G5 | Selectable link: Wi-Fi, LTE, LoRa, pairs with failover, or Ethernet (should) | Data still arrives when the first link is off | Partly: data over Wi-Fi only. The 4G module, its signal reading, link mode and APN settings are built (not board tested) |
+| G5 | Selectable link: Wi-Fi, LTE, LoRa, pairs with failover, or Ethernet (should) | Data still arrives when the first link is off | Partly: data over Wi-Fi only. The 4G module, its signal reading, link mode and APN settings are built (not board tested). Ethernet step 1 (connect by itself, DHCP and fixed address, status page) is built (PC tests only) |
+| G6 | Ethernet connects by itself when a cable is plugged in, with DHCP and an optional fixed address, and carries the web page and MQTT | Plug the cable: address in about 5 s; open the web page and see MQTT data over Ethernet with Wi-Fi off | Step 1 works on the board. The web page and MQTT over Ethernet (a frame bridge to the ESP32, four stages): stage 1 passed on the board, stage 2 built and PC-tested (not flashed), stages 3 and 4 not built |
 
 ### Setup, display and maintenance
 
@@ -110,6 +112,7 @@ Every requirement is a must unless it is marked (should) or (could). These prior
 | M4 | Report errors as codes on the USB console | A removed part shows its code | Built |
 | M5 | Show status and errors on a TFT display (should) | To be defined with the display model | Not built |
 | M6 | Protect the web page with a login (could) | Settings cannot be changed without a password | Not built |
+| M8 | Show which links are up and their addresses (console `NET`, dashboard card) and let the user switch the router Wi-Fi off (the setup Wi-Fi stays on) | `NET` matches what the router and the page show; `WIFI OFF` drops only the router link | Built (PC tests only) |
 | M7 | Keep every user setting in the STM32 EEPROM, so a replaced or erased ESP32 gets them back | Swap the ESP32: all settings, devices, names and relay states are as before | Built. PC test passes (18 Dec 2026, see HANDOVER); not tested on the board |
 
 ### Rules that always apply
@@ -178,7 +181,63 @@ None of these has a board result yet. Flash both boards together first, because 
 - [ ] Inverter off, on and restart from MQTT, with the GoodWe connected
 - [ ] ESP32 firmware update by web upload and by the `fwupdate` command
 
-### Replaced ESP32 (new, 18 Dec 2026)
+### Ethernet step 1 (new, 18 Dec 2026)
+
+Flash both boards first. Details in `HANDOVER.md` section 11.
+
+- [ ] With no cable: `ETH` shows "no cable" and `ERR` shows no new error
+- [x] Cable into the router: connected with a DHCP address (192.168.100.90, 18 Dec 2026, user). Router list and ping were not reported
+- [ ] Unplug and plug in again: connects by itself, no restart
+- [ ] `ETH STATIC ...` and `ETH DHCP` switch at once
+- [ ] A network without DHCP and a fixed address set: the fixed address is used after about 15 s
+- [ ] The web page menu Ethernet shows the same state and saves a fixed address; the header shows `ETH <ip>`
+- [ ] SD logging and the record queue are not disturbed; no `E1201` (SPI conflict)
+- [ ] 3.3 V measured at the W5500 module
+- [ ] `NET` on the STM32 and the ESP32 console list the same links and addresses; the dashboard card matches
+- [ ] `WIFI OFF` (console or Settings): router Wi-Fi drops, setup Wi-Fi stays, data waits; `WIFI ON` reconnects and the data catches up (the supply path in the schematic was not traced)
+
+### Ethernet bridge stage 1 (new, 18 Dec 2026)
+
+- [x] `ETH` shows "Raw frames: socket open" with the cable in; the counts rise (ARP, broadcast) (user, 18 Dec: 149 frames, 39447 bytes, broadcast 42, multicast 107, ARP 13, IPv4 127, IPv6 9, damaged 0)
+- [x] Ping the STM32 from a PC: "for this STM32" rises (user, 18 Dec: ping works)
+- [x] "most waiting in the chip" stays far below 8192 and "nearly full" stays 0 (user, 18 Dec: 419 of 8192, nearly full 0)
+- [ ] No restart, no new error in `ERR`, SD logging unchanged; unplug shows "closed (no link)"
+
+### Ethernet bridge stage 2 (new, 18 Dec 2026; flash both boards)
+
+- [ ] STM32 `ETH`: "Bridge to the ESP32: active" with the ESP32's MAC; "UART bytes lost" stays 0
+- [ ] ESP32 `ETHBR`: "from the cable" rises (ARP, broadcast); "bad" stays 0
+- [x] STM32 to ESP32 frames work (user, 18 Dec: 64 frames passed, 0 lost, 0 bad)
+- [x] ESP32 to cable and back: `ETHBR PROBE <PC ip>` answered in 50 ms (user, 18 Dec). The router ignores the ARP probe (normal)
+- [ ] ESP32 `ETHBR DHCP` and `ETHBR DHCP B`: the router's offer comes back
+- [ ] Web page, MQTT, records and heartbeat unchanged; no STM32 restart (`ERR`)
+- [ ] `ETHBR OFF`: after 35 s the STM32 stops passing frames; `ETHBR ON` brings it back
+
+### Ethernet bridge stage 3 (new, 18 Dec 2026; flash the ESP32; real router or switch, not a repeater)
+
+- [x] Cable in: `ETHBR` shows an IP address by DHCP (user, 18 Dec: 192.168.1.101 from the TP-Link in WISP mode, after the STM32 socket-7 fix; gateway answers)
+- [x] Ping the ESP32's Ethernet address from the PC (user, 18 Dec: fixed address 192.168.100.200, 4 of 4)
+- [ ] MQTT and DNS over Ethernet (user, 18 Dec: DNS fails while Ethernet is up; Wi-Fi works. Cause: UART frames are read only in `loop()`, which MQTT blocks. Fix built 18 Dec, not flashed: UART reader task. Check: MQTT connects with the cable in, no "no cable" flaps, `ETHBR` "lost" stays 0)
+- [x] The web page opens on the Ethernet address (user, 18 Dec: `http://192.168.1.101`, data fills in, after the UART reader task)
+- [ ] Ethernet only (no Wi-Fi): NTP syncs, MQTT connects, page shows "Data goes out over: Ethernet", `ETHBR` DNS not 0.0.0.0 (built 18 Dec, not flashed)
+- [ ] Wi-Fi and cable: data over Ethernet; cable out: MQTT back over Wi-Fi within about 30 s
+- [ ] The page shows the ESP32 Ethernet address (192.168.1.101); the STM32 chip address only as "logger chip"
+- [x] Ethernet only (no Wi-Fi): NTP, MQTT and the web page work (user, 18 Dec)
+- [ ] `http://ress-gateway.local` opens over Ethernet (STM32 passes mDNS; flash both)
+- [ ] Gateway address stored: Ethernet page, "Gateway address", fixed address saved, same after power cycle; DHCP again; bad values refused (built 18 Dec, ESP32 only, not flashed)
+- [ ] Swap in an erased ESP32: the stored Ethernet address comes back from the STM32 backup
+- [ ] 1 hour and 24 hour run over Ethernet: `[SYS]` counters `bad`, `fail`, `lost` stay 0, heap flat, no reset (built 18 Dec: counters in the `[SYS]` line)
+
+### Link selector (user decided 19 Dec 2026; built, ESP32 only, not flashed)
+
+- [ ] Links page: Ethernet first and "always on", Wi-Fi and 4G have a switch each, "In use" on the link carrying the data (LoRa stays out until phase 6)
+- [ ] Wi-Fi and 4G switches work at once and survive a restart (4G: the module starts and stops, `LTE`)
+- [ ] Failover: cable without internet and Wi-Fi connected: after about 5 minutes Ethernet is paused, MQTT connects over Wi-Fi, the page shows "Paused" (then back on Ethernet by itself)
+- [ ] The old four-way "Link mode" list is gone from the 4G page; Settings points to the Links page
+- [ ] Cleanup: the build still works without `w5500_app.c` (STM32 builds; PC test passes; flash the STM32 only if you want the new `ETH RAW` help text)
+- [ ] Unplug and plug in: the interface goes down and comes back; Wi-Fi and the rest unchanged
+
+### Replaced ESP32 (18 Dec 2026: user reported it works; the single steps were not written down)
 
 Flash both boards first. Do this on a board whose settings you have written down.
 
@@ -203,6 +262,10 @@ Flash both boards first. Do this on a board whose settings you have written down
 | Wi-Fi, broker and 4G passwords are stored as plain text in the EEPROM backup (as they are in the ESP32 NVS) | By design for now | Decide on encryption together with the web page login (M6) |
 | An input that is switched off is not stored in the STM32, so a restore brings it back with factory values (its name and unit do come back) | Known limit | None needed |
 | A replacement ESP32 that was used before and has a higher settings or setup revision than the STM32 would win | Cannot be told apart | Use a new ESP32, or erase its flash first |
+| The STM32 restarted a few seconds after the Ethernet cable was plugged in and the USB console disconnected (18 Dec) | **Fixed.** The DHCP library's address check blocked longer than the 0.5 s watchdog; it is now switched off. Board: connected by DHCP with no restart (18 Dec) | Keep the `[BOOT   ]` restart lines; watch for other restarts |
+| The W5500 Mini module supply (`3V3_ETH`) was not traced in the schematic | Found 18 Dec | Measure 3.3 V at the module in the first board test |
+| W5500 reset is on PC5 and the ESP32 reset on PC3 (checked in the schematic 18 Dec) | Confirmed by the user | Keep it in mind: never reset the W5500 with PC3 |
+| After a fixed-address fallback the router is asked again only after a cable flap or a changed setting | Known limit of step 1 | Add a slow retry if it matters |
 | An old STM32 firmware has no backup: with the new ESP32 the setup is sent only after a save on the web page | Known | Flash both boards together |
 
 ### Hardware

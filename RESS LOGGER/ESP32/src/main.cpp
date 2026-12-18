@@ -18,6 +18,10 @@
 #include "gateway_status.h"
 #include "ec200.h"
 #include "restore.h"
+#include "eth_frames.h"
+#include "eth_netif.h"
+#include "net_link.h"
+#include <esp_system.h>
 
 static SystemConfig g_cfg;
 static ModbusSystemConfig g_modbus_cfg;
@@ -116,6 +120,12 @@ void setup() {
     NVSConfigManager::loadConfig(g_cfg);
     /* The link to the STM32 first: a new ESP32 takes its settings back from it
      * before Wi-Fi, MQTT and the time zone are set up. */
+    {
+        /* The address this ESP32 will use on the cable of the STM32 (bridge stage 2). */
+        uint8_t mac[6];
+        esp_read_mac(mac, ESP_MAC_ETH);
+        EthFrames::setMac(mac);
+    }
     STM32UARTBridge::init();
     STM32UARTBridge::setKeepAlive(GatewayStatus::tick);   // long transfers must not silence the heartbeat
     Restore::syncSettings(g_cfg);
@@ -193,6 +203,8 @@ void setup() {
 
     GatewayStatus::init(g_cfg, g_modbus_cfg);
 
+    EthNet::begin(g_cfg);   // own network interface on the cable of the STM32 (comes up when the STM32 has a cable)
+
     esp_task_wdt_init(LOOP_WDT_TIMEOUT_S, true);
     enableLoopWDT();
 }
@@ -201,6 +213,7 @@ void loop() {
     // Serve HTTP first. Network maintenance below may occasionally wait on a
     // socket, so prioritizing the web server keeps the UI responsive.
     STM32UARTBridge::process();
+    EthNet::tick();
     WebServerManager::process();
     GatewayWiFi::process();
     MQTTManager::process();
@@ -226,7 +239,7 @@ void loop() {
     if (now - s_last_led_tick >= 1000) {
         s_last_led_tick = now;
         s_led_state = !s_led_state;
-        if (WiFi.status() == WL_CONNECTED) {
+        if (NetLink::online()) {
             // Steady ON with short blink
             digitalWrite(LED_PIN, s_led_state ? HIGH : LOW);
         } else {

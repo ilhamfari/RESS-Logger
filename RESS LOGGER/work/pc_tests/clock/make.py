@@ -6,7 +6,7 @@ ROOT = str(Path(__file__).resolve().parents[3] / 'Core') + '/'
 FILES = ('Inc/ress_app.h', 'Inc/ds3231.h', 'Inc/datalogger.h', 'Inc/esp_bridge.h', 'Inc/esp_watch.h',
          'Inc/flash_queue.h', 'Inc/w25q16.h', 'Inc/settings_store.h', 'Inc/at24c256.h',
          'Inc/configurable_modbus.h', 'Inc/modbus_master.h', 'Inc/modbus_core.h', 'Inc/ress_snapshot.h',
-         'Inc/ress_config.h', 'Inc/ress_sensors.h', 'Inc/ads1115.h', 'Src/ress_sensors.c', 'Src/ads1115.c',
+         'Inc/ress_config.h', 'Inc/eth_bridge.h', 'Src/eth_bridge.c', 'Inc/eth_config.h', 'Inc/trace.h', 'Inc/ress_sensors.h', 'Inc/ads1115.h', 'Src/ress_sensors.c', 'Src/ads1115.c',
          'Src/ress_app.c', 'Src/ds3231.c', 'Src/datalogger.c', 'Src/esp_bridge.c',
          'Src/flash_queue.c', 'Src/settings_store.c', 'Src/configurable_modbus.c', 'Src/modbus_core.c')
 for f in FILES:

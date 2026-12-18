@@ -7,6 +7,7 @@
 #ifndef SETTINGS_STORE_H
 #define SETTINGS_STORE_H
 
+#include "eth_config.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -36,6 +37,10 @@ bool Settings_SaveInterval(uint16_t minutes);
 /** Time zone in minutes from UTC; 'fallback' if nothing was stored yet. */
 int16_t Settings_LoadTimezone(int16_t fallback);
 bool Settings_SaveTimezone(int16_t minutes);
+
+/** Ethernet setting (DHCP or static address). False if none was stored. */
+bool Settings_LoadEth(Eth_Config_t *cfg);
+bool Settings_SaveEth(const Eth_Config_t *cfg);
 
 /** Relay states, bit n-1 = relay n. False if none were stored. */
 bool Settings_LoadRelays(uint8_t *mask);

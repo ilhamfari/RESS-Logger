@@ -24,6 +24,11 @@ private:
     static void handleDeleteTemplate();
     static void handleSaveSettings();
     static void handleSaveLte();
+    static void handleSaveWifiSwitch();
+    static void handleApiEthernet();
+    static void handleSaveEthEsp();
+    static void handleSaveLink4g();
+    static void handleSaveEthernet();
     static void handleRelayToggle();
     static void handleRestart();
     static void handleNotFound();

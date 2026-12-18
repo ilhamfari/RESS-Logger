@@ -14,6 +14,8 @@
 #define ADDR_TIMEZONE   0x0010U
 #define ADDR_RELAYS     0x0020U
 #define ADDR_HEADER     0x0040U
+#define ADDR_ETH        0x0060U      /* between the Modbus header and the device table */
+#define MAGIC_ETH       0x48544552UL /* "RETH" */
 #define ADDR_DEVICES    0x0080U
 #define ADDR_IO         0x7E00U
 #define ADDR_COUNTERS   0x7F00U      /* two copies, one EEPROM page apart */
@@ -77,6 +79,17 @@ typedef struct
     uint32_t crc;
     IO_ChannelConfig_t channel[IO_COUNT];
 } IoRecord_t;
+
+typedef struct
+{
+    uint32_t magic;
+    uint32_t crc;           /* of cfg */
+    Eth_Config_t cfg;
+} EthRecord_t;
+
+_Static_assert(ADDR_HEADER + sizeof(ConfigHeader_t) <= ADDR_ETH &&
+               ADDR_ETH + sizeof(EthRecord_t) <= ADDR_DEVICES,
+               "Ethernet setting does not fit before the device table");
 
 typedef struct
 {
@@ -260,6 +273,30 @@ bool Settings_SaveInterval(uint16_t minutes)
     IntervalRecord_t r = { MAGIC_INTERVAL, minutes, (uint16_t)~minutes };
     bool ok = Update(ADDR_INTERVAL, &r, sizeof(r));
     if (!ok) Health_Report(HC_EEPROM, 3U, "interval write failed (check WP jumper J10)");
+    return ok;
+}
+
+bool Settings_LoadEth(Eth_Config_t *cfg)
+{
+    EthRecord_t r;
+    if (!Read(ADDR_ETH, &r, sizeof(r)) || r.magic != MAGIC_ETH ||
+        r.crc != Hash(2166136261UL, (const uint8_t *)&r.cfg, sizeof(r.cfg)))
+    {
+        return false;
+    }
+    *cfg = r.cfg;
+    return true;
+}
+
+bool Settings_SaveEth(const Eth_Config_t *cfg)
+{
+    EthRecord_t r;
+    memset(&r, 0, sizeof(r));
+    r.magic = MAGIC_ETH;
+    r.cfg = *cfg;
+    r.crc = Hash(2166136261UL, (const uint8_t *)&r.cfg, sizeof(r.cfg));
+    bool ok = Update(ADDR_ETH, &r, sizeof(r));
+    if (!ok) Health_Report(HC_EEPROM, 3U, "Ethernet setting write failed (check WP jumper J10)");
     return ok;
 }
 

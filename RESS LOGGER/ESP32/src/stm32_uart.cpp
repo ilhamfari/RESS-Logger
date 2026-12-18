@@ -2,6 +2,7 @@
 #include "inv_control.h"
 #include "config.h"
 #include "backup_blob.h"
+#include "eth_frames.h"
 
 static TelemetrySnapshot s_current_snap;
 static TelemetrySnapshot s_latest_snap;
@@ -34,9 +35,19 @@ static uint32_t s_live_ms = 0;       /* when s_live was filled; 0 = never */
 static uint32_t s_live_req_ms = 0;
 static bool s_in_live = false;       /* between DATA,LIVE and DATA,LIVEEND */
 
-static char s_rx_buf[512];
-static size_t s_rx_len = 0;
-static bool s_in_frame = false;
+/* Reading the UART from the STM32.
+ * On the ESP32 a task of its own reads the UART (rxByte). Ethernet frames ($NETF,RX) go from there
+ * straight to lwIP; every other line is queued for process(), which runs in the loop as before.
+ * Reason: MQTT, DNS and the web server block the loop while they wait for an answer. When that answer
+ * comes over Ethernet it arrives as a $NETF,RX line, so it must never wait for the loop.
+ * On the PC (tests) there is no task: process() reads the bytes and each line is handled at once. */
+static char s_rd_buf[3200];          // line being read; a whole Ethernet frame as hex text (3 KB) fits
+static size_t s_rd_len = 0;
+static bool s_rd_in = false;
+static uint8_t s_net_in[1514];       // a decoded Ethernet frame from the STM32
+static char s_rx_buf[512];           // a queued line, handled in the loop
+static volatile uint32_t s_lines_lost = 0;
+static void startReader();
 
 /* Answers to the backup and read-back requests (see the end of this file). */
 static uint32_t s_reply_seq = 0;      // counts every ACK/ERR/BKI/BKD, to wake a waiter
@@ -56,6 +67,9 @@ static struct {
     uint8_t io_seen;                  // bit per channel
 } s_rd;
 static bool s_names_ok = true;
+static struct { uint32_t counter; STM32UARTBridge::EthernetStatus status; } s_eth;
+static struct { uint32_t counter; bool ok; char reason[48]; } s_eth_set;
+static struct { bool valid; uint8_t state; char ip[16]; } s_eth_live;   // from $ACK,STAT
 static uint32_t s_names_block_until = 0;   // an STM32 without backup support: ask again later
 
 uint8_t STM32UARTBridge::calcChecksum(const char *payload) {
@@ -150,8 +164,9 @@ void STM32UARTBridge::init() {
     /* A snapshot is one burst of a line per point (several KB). The default
      * 256-byte buffer overflows whenever the loop is busy for a few tens of ms,
      * which loses values or the whole snapshot. Must be set before begin(). */
-    Serial1.setRxBufferSize(24576);
+    Serial1.setRxBufferSize(8192);   // the reader task empties it every millisecond
     Serial1.begin(STM32_BAUD_RATE, SERIAL_8N1, STM32_RX_PIN, STM32_TX_PIN);
+    startReader();
     Serial.printf("[STM32] UART link initialized on RX=%d, TX=%d @ %d baud\r\n",
                   STM32_RX_PIN, STM32_TX_PIN, STM32_BAUD_RATE);
 }
@@ -461,7 +476,7 @@ void STM32UARTBridge::handleLine(char *line) {
     uint8_t calc_sum = calcChecksum(line);
 
     if (rx_sum != calc_sum) {
-        Serial.printf("[STM32-RX] Checksum error (calc: 0x%02X, got: 0x%02X): %s\r\n",
+        Serial.printf("[STM32-RX] Checksum error (calc: 0x%02X, got: 0x%02X): %.60s\r\n",
                       calc_sum, rx_sum, line);
         return;
     }
@@ -620,6 +635,11 @@ void STM32UARTBridge::handleLine(char *line) {
         s_stm_revision = strtoul(tokens[2], nullptr, 10);
         s_stm_waiting = atoi(tokens[3]) != 0;
         s_stm_resets = strtoul(tokens[4], nullptr, 10);
+        if (count >= 7) {            // an STM32 with Ethernet appends ,<state>,<ip>
+            s_eth_live.valid = true;
+            s_eth_live.state = static_cast<uint8_t>(atoi(tokens[5]));
+            strlcpy(s_eth_live.ip, tokens[6], sizeof(s_eth_live.ip));
+        }
         s_stm_status_ms = millis() | 1U;
     } else if (strcmp(tokens[0], "BKI") == 0 && count >= 5) {
         // BKI,<id>,<length>,<crc>,<stamp>   (length 0: no valid copy)
@@ -648,6 +668,29 @@ void STM32UARTBridge::handleLine(char *line) {
         s_bk.id = static_cast<uint8_t>(atoi(tokens[2]));
         s_bk.arg = count >= 4 ? strtoul(tokens[3], nullptr, 10) : 0;
         ++s_reply_seq;
+    } else if (strcmp(tokens[0], "ETH") == 0 && count >= 14) {
+        // ETH,<state>,<link>,<fallback>,<mode>,<ip>,<mask>,<gw>,<dns>,<set ip>,<set mask>,<set gw>,<set dns>,<mac>
+        STM32UARTBridge::EthernetStatus &e = s_eth.status;
+        e.valid = true;
+        e.state = static_cast<uint8_t>(atoi(tokens[1]));
+        e.link = atoi(tokens[2]) != 0;
+        e.fallback = atoi(tokens[3]) != 0;
+        e.mode = static_cast<uint8_t>(atoi(tokens[4]));
+        strlcpy(e.ip, tokens[5], sizeof(e.ip));
+        strlcpy(e.mask, tokens[6], sizeof(e.mask));
+        strlcpy(e.gw, tokens[7], sizeof(e.gw));
+        strlcpy(e.dns, tokens[8], sizeof(e.dns));
+        strlcpy(e.set_ip, tokens[9], sizeof(e.set_ip));
+        strlcpy(e.set_mask, tokens[10], sizeof(e.set_mask));
+        strlcpy(e.set_gw, tokens[11], sizeof(e.set_gw));
+        strlcpy(e.set_dns, tokens[12], sizeof(e.set_dns));
+        strlcpy(e.mac, tokens[13], sizeof(e.mac));
+        ++s_eth.counter;
+    } else if ((strcmp(tokens[0], "ACK") == 0 || strcmp(tokens[0], "ERR") == 0) &&
+               strcmp(tokens[1], "ETHCFG") == 0) {
+        s_eth_set.ok = strcmp(tokens[0], "ACK") == 0;
+        strlcpy(s_eth_set.reason, count >= 3 ? tokens[2] : "", sizeof(s_eth_set.reason));
+        ++s_eth_set.counter;
     } else if (strcmp(tokens[0], "CFGR") == 0) {
         handleSetupLine(tokens, count);
     } else if (strcmp(tokens[0], "ACK") == 0 && strcmp(tokens[1], "TIME") == 0) {
@@ -661,6 +704,35 @@ void STM32UARTBridge::handleLine(char *line) {
             s_time_req_cb();
         }
     }
+}
+
+/* Called from the lwIP task as well as from the loop: one at a time, the buffer is shared. */
+#ifdef ARDUINO_ARCH_ESP32
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+static SemaphoreHandle_t s_eth_tx_lock = nullptr;
+struct EthTxLock {
+    EthTxLock() {
+        if (s_eth_tx_lock == nullptr) s_eth_tx_lock = xSemaphoreCreateMutex();
+        xSemaphoreTake(s_eth_tx_lock, portMAX_DELAY);
+    }
+    ~EthTxLock() { xSemaphoreGive(s_eth_tx_lock); }
+};
+#else
+struct EthTxLock {};
+#endif
+
+bool STM32UARTBridge::sendEthFrame(const uint8_t *frame, size_t length) {
+    static char buf[2 * 1514 + 32];
+    if (length < 14 || length > 1514) return false;
+    EthTxLock lock;
+    memcpy(buf, "$NETF,TX,", 9);
+    bytesHex(frame, length, buf + 9);                  // ends with a 0
+    const size_t n = 9 + 2 * length;
+    const int tail = snprintf(buf + n, 8, "*%02X\r\n", calcChecksum(buf + 1));
+    if (tail <= 0) return false;
+    Serial1.write(reinterpret_cast<const uint8_t *>(buf), n + static_cast<size_t>(tail));
+    return true;
 }
 
 void STM32UARTBridge::sendStatus(const char *payload) {
@@ -688,26 +760,103 @@ const GenericTable *STM32UARTBridge::getLiveDevices() {
     return (s_live_ms != 0 && millis() - s_live_ms < 10000UL) ? &s_live : nullptr;
 }
 
-void STM32UARTBridge::process() {
-    while (Serial1.available()) {
-        char c = (char)Serial1.read();
-        if (c == '$') {
-            s_in_frame = true;
-            s_rx_len = 0;
-        } else if (!s_in_frame || c == '\r') {
+/* An Ethernet frame from the cable ($NETF,RX,<hex>*XX without the '$'): check it and hand it to lwIP.
+ * Up to 1514 bytes, many per second, never printed. Runs in the reader task. */
+static void netFrameLine(char *line) {
+    char *star = strrchr(line, '*');
+    if (star == nullptr || strlen(star) != 3) return;
+    const uint8_t rx_sum = static_cast<uint8_t>(strtoul(star + 1, nullptr, 16));
+    *star = '\0';
+    if (rx_sum != STM32UARTBridge::calcChecksum(line)) {
+        EthFrames::onFrame(s_net_in, 0);           // counted as bad
+        return;
+    }
+    const int n = hexBytes(line + 8, s_net_in, sizeof(s_net_in));
+    EthFrames::onFrame(s_net_in, n < 0 ? 0 : static_cast<size_t>(n));
+}
+
+#ifdef ARDUINO_ARCH_ESP32
+#include <freertos/ringbuf.h>
+#include <freertos/task.h>
+static RingbufHandle_t s_lines = nullptr;   // complete lines for the loop
+
+static void readerTask(void *) {
+    uint8_t chunk[256];
+    for (;;) {
+        int n = Serial1.available();
+        if (n <= 0) {
+            vTaskDelay(1);
             continue;
-        } else if (c == '\n') {
-            s_rx_buf[s_rx_len] = '\0';
-            s_in_frame = false;
-            s_last_frame_ms = millis() | 1U;
-            handleLine(s_rx_buf);
-        } else if (s_rx_len < sizeof(s_rx_buf) - 1) {
-            s_rx_buf[s_rx_len++] = c;
-        } else {
-            s_in_frame = false; // Overflow
         }
+        if (n > static_cast<int>(sizeof(chunk))) n = sizeof(chunk);
+        const size_t got = Serial1.read(chunk, static_cast<size_t>(n));
+        for (size_t i = 0; i < got; ++i) STM32UARTBridge::rxByte(static_cast<char>(chunk[i]));
     }
 }
+
+static void startReader() {
+    if (s_lines != nullptr) return;
+    s_lines = xRingbufferCreate(20480, RINGBUF_TYPE_NOSPLIT);
+    if (s_lines == nullptr) {
+        Serial.println("[STM32] no memory for the line queue");
+        return;
+    }
+    // Above the loop (1), below lwIP (18) and Wi-Fi.
+    xTaskCreatePinnedToCore(readerTask, "stm32_rx", 4096, nullptr, 5, nullptr, ARDUINO_RUNNING_CORE);
+}
+#else
+static void startReader() {}
+#endif
+
+void STM32UARTBridge::rxByte(char c) {
+    if (c == '$') {
+        s_rd_in = true;
+        s_rd_len = 0;
+        return;
+    }
+    if (!s_rd_in || c == '\r') return;
+    if (c != '\n') {
+        if (s_rd_len < sizeof(s_rd_buf) - 1) s_rd_buf[s_rd_len++] = c;
+        else s_rd_in = false;                      // too long: dropped
+        return;
+    }
+    s_rd_buf[s_rd_len] = '\0';
+    s_rd_in = false;
+    s_last_frame_ms = millis() | 1U;
+    if (strncmp(s_rd_buf, "NETF,RX,", 8) == 0) {
+        netFrameLine(s_rd_buf);
+        return;
+    }
+    if (s_rd_len >= sizeof(s_rx_buf)) {           // no ordinary line is this long
+        ++s_lines_lost;
+        return;
+    }
+#ifdef ARDUINO_ARCH_ESP32
+    if (s_lines == nullptr || xRingbufferSend(s_lines, s_rd_buf, s_rd_len + 1, 0) != pdTRUE) ++s_lines_lost;
+#else
+    memcpy(s_rx_buf, s_rd_buf, s_rd_len + 1);
+    handleLine(s_rx_buf);
+#endif
+}
+
+void STM32UARTBridge::process() {
+#ifdef ARDUINO_ARCH_ESP32
+    if (s_lines == nullptr) return;
+    size_t size = 0;
+    void *item;
+    while ((item = xRingbufferReceive(s_lines, &size, 0)) != nullptr) {
+        const size_t n = size < sizeof(s_rx_buf) ? size : sizeof(s_rx_buf) - 1;
+        memcpy(s_rx_buf, item, n);
+        s_rx_buf[n] = '\0';
+        vRingbufferReturnItem(s_lines, item);
+        handleLine(s_rx_buf);
+    }
+#else
+    while (Serial1.available()) rxByte(static_cast<char>(Serial1.read()));
+#endif
+}
+
+uint32_t STM32UARTBridge::linesLost() { return s_lines_lost; }
 
 /* ------------------------------------------------------------------------- */
 /* Backup copies of the settings, and reading the setup back                  */
@@ -1014,4 +1163,42 @@ void STM32UARTBridge::handleSetupLine(char *a[], size_t n) {
     } else if (strcmp(a[1], "IOEND") == 0) {
         ++s_rd.io_end_counter;
     }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Ethernet                                                                   */
+/* ------------------------------------------------------------------------- */
+
+bool STM32UARTBridge::ethernetLive(uint8_t &state, char *ip) {
+    if (!s_eth_live.valid || s_stm_status_ms == 0 || millis() - s_stm_status_ms > 35000UL) return false;
+    state = s_eth_live.state;
+    strlcpy(ip, s_eth_live.ip, 16);
+    return true;
+}
+
+bool STM32UARTBridge::ethernetGet(EthernetStatus &out) {
+    for (uint8_t attempt = 0; attempt < 2; ++attempt) {
+        process();
+        const uint32_t before = s_eth.counter;
+        if (!sendFrame("CMD,ETHGET", false)) return false;
+        if (waitFor(s_eth.counter, before, 1500)) {
+            out = s_eth.status;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool STM32UARTBridge::ethernetSet(uint8_t mode, const char *ip, const char *mask, const char *gw,
+                                  const char *dns, String &reason) {
+    char payload[120];
+    snprintf(payload, sizeof(payload), "CMD,ETHCFG,%u,%s,%s,%s,%s", static_cast<unsigned>(mode),
+             ip[0] ? ip : "0.0.0.0", mask[0] ? mask : "0.0.0.0", gw[0] ? gw : "0.0.0.0",
+             dns[0] ? dns : "0.0.0.0");
+    process();
+    const uint32_t before = s_eth_set.counter;
+    if (!sendFrame(payload, false)) { reason = "link to the logger is busy"; return false; }
+    if (!waitFor(s_eth_set.counter, before, 2500)) { reason = "the logger did not answer (is its firmware up to date?)"; return false; }
+    if (!s_eth_set.ok) reason = s_eth_set.reason[0] ? s_eth_set.reason : "refused";
+    return s_eth_set.ok;
 }

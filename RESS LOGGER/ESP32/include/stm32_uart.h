@@ -145,6 +145,8 @@ public:
 
     // Heartbeat ($STAT,...), not echoed to the console.
     static void sendStatus(const char *payload);
+    // One Ethernet frame for the cable ($NETF,TX,<hex>), 14..1514 bytes. Blocks up to 70 ms.
+    static bool sendEthFrame(const uint8_t *frame, size_t length);
     // Latest $ACK,STAT answer; false if none in the last 35 s.
     static bool getStmStatus(uint32_t &revision, bool &waiting, uint32_t &resets);
     static bool sendAckTelemetry(uint32_t seq, bool success);
@@ -186,6 +188,26 @@ public:
     static bool namesStored();
     // Called while a long transfer waits (the heartbeat to the STM32 must go on).
     static void setKeepAlive(void (*callback)());
+
+    // ---- Ethernet (the W5500 is on the STM32; it owns the setting) ----
+    // state: 0 no W5500, 1 no cable, 2 waiting for DHCP, 3 connected (DHCP), 4 connected (static)
+    struct EthernetStatus {
+        bool valid;
+        uint8_t state;
+        bool link;
+        bool fallback;          // static address because DHCP gave no answer
+        uint8_t mode;           // 0 DHCP (static = fallback), 1 static only
+        char ip[16], mask[16], gw[16], dns[16];
+        char set_ip[16], set_mask[16], set_gw[16], set_dns[16];
+        char mac[13];
+    };
+    // From the latest heartbeat answer: no request. False if the STM32 did not report it.
+    static bool ethernetLive(uint8_t &state, char *ip /* 16 bytes */);
+    // Asks the STM32 for everything (waits). False if it did not answer.
+    static bool ethernetGet(EthernetStatus &out);
+    // Sets DHCP (mode 0, address empty) or static; reason says why it was refused.
+    static bool ethernetSet(uint8_t mode, const char *ip, const char *mask, const char *gw, const char *dns,
+                            String &reason);
     // One Modbus read on an RS485 port, for the web "Test a request" card. Waits
     // for the STM32. Returns false if it did not answer; otherwise ok tells
     // whether result holds the response bytes (hex) or an error name.
@@ -203,6 +225,8 @@ public:
     // STM32 asks for the time again ($REQ,TIME), e.g. after it was reset.
     static bool isTimeAcked();
     static int32_t secondsSinceLastFrame();   // -1: nothing received since boot
+    static uint32_t linesLost();              // lines from the STM32 dropped because the loop was too slow
+    static void rxByte(char c);               // one byte from the STM32 (the reader task; the PC tests via process())
     static void setOnTimeRequest(void (*cb)());
 
     // Current values for the open web page, separate from the logged snapshot
