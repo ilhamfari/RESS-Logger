@@ -74,7 +74,9 @@ def two_chips():
         objects.append(f"{name}.o")
     run(ZIG + ["cc", "-std=gnu11", "-O1", "-Istm", "-c", HERE / "two_chips/stm_shim.c", "-o", "shim.o"], out)
     for source, obj in (("esp/modbus_config.cpp", "modbus_config.o"), ("esp/stm32_uart.cpp", "stm32_uart.o"),
-                        ("esp/io_config.cpp", "io_config.o"), (HERE / "two_chips/test.cpp", "test.o")):
+                        ("esp/io_config.cpp", "io_config.o"), ("esp/backup_blob.cpp", "backup_blob.o"),
+                        ("esp/nvs_config.cpp", "nvs_config.o"), ("esp/restore.cpp", "restore.o"),
+                        (HERE / "two_chips/test.cpp", "test.o")):
         run(ZIG + ["c++", "-std=gnu++17", "-O1", "-DARDUINOJSON_POSITIVE_EXPONENTIATION_THRESHOLD=1e9",
                    "-Iesp", f"-I{JSON_LIB}", "-c", source, "-o", obj], out)
         objects.append(obj)

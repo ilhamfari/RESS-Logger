@@ -156,6 +156,36 @@ public:
     static void setInputs(const IoSystemConfig *inputs);
     // Sets a pulse counter's total. False if the STM32 did not accept it.
     static bool setCounter(uint8_t channel, double total);
+
+    // ---- Backup of this ESP32's settings in the STM32 EEPROM (see restore.h) ----
+    // The STM32 stores opaque bytes with a stamp. The ids match BACKUP_* there.
+    static constexpr uint8_t BACKUP_NET = 1;
+    static constexpr uint8_t BACKUP_NAMES = 2;
+    enum class BackupResult : uint8_t { OK, EMPTY, NO_ANSWER, DAMAGED };
+    struct BackupInfo {
+        bool answered;     // false: the STM32 did not reply
+        bool present;      // a valid copy is stored
+        uint16_t length;
+        uint32_t crc;
+        uint32_t stamp;
+    };
+    static BackupInfo backupInfo(uint8_t id);
+    static bool backupPut(uint8_t id, const uint8_t *data, uint16_t size, uint32_t stamp);
+    static BackupResult backupGet(uint8_t id, uint8_t *buffer, uint16_t capacity, uint16_t &size, uint32_t &stamp);
+
+    // The Modbus and input setup stored in the STM32. setupRevision(): false if
+    // the STM32 did not reply; revision 0 means it holds no setup. readSetup()
+    // fills 'cfg' and 'io' (without names) from the STM32. Both wait for it.
+    static bool setupRevision(uint32_t &revision);
+    static bool readSetup(ModbusSystemConfig &cfg, IoSystemConfig &io, uint32_t &revision);
+
+    // Writes the names of this setup to the backup if the STM32 holds other
+    // ones. True if the STM32 holds the right names afterwards. sendModbusConfig()
+    // does this by itself; namesStored() is false if that did not work.
+    static bool pushNames(const ModbusSystemConfig &config);
+    static bool namesStored();
+    // Called while a long transfer waits (the heartbeat to the STM32 must go on).
+    static void setKeepAlive(void (*callback)());
     // One Modbus read on an RS485 port, for the web "Test a request" card. Waits
     // for the STM32. Returns false if it did not answer; otherwise ok tells
     // whether result holds the response bytes (hex) or an error name.
@@ -190,4 +220,5 @@ private:
     static void parseInverter(InverterTelemetry &inv, char *args[], size_t count);
     static void parseGoodWeGroup(const char *group, char *args[], size_t count);
     static void parseRelay(char *args[], size_t count);
+    static void handleSetupLine(char *args[], size_t count);
 };

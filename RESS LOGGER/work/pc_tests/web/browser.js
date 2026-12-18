@@ -146,6 +146,8 @@ async function until(what, fn) {
     assert.strictEqual(await js("M.devices[1].pts.length"), data.goodwe.pts.length);
 
     // board inputs: switch two on with the real controls, save, set a counter
+    await js(`location.hash="#inputs"`);
+    await until("inputs page", () => js(`!!document.querySelector('[data-io="0"]')`));
     const set = (i, f, value) => js(`(function(){var e=document.querySelector('[data-io="${i}"][data-f="${f}"]');e.value="${value}";e.dispatchEvent(new Event("input",{bubbles:true}));})()`);
     await set(0, "mode", 2);
     await set(0, "key", "pressure");
@@ -158,7 +160,7 @@ async function until(what, fn) {
     assert.strictEqual(inputs.ch[0].mode, 2);
     assert.strictEqual(inputs.ch[0].high, 16);
     assert.strictEqual(inputs.ch[4].param, 1000);
-    assert.strictEqual(await js("M.rev"), 7);
+    assert.strictEqual(await js("M.rev"), 7);   // shown on the Devices page too
     await until("live input value", () => js(`document.querySelector('[data-iov="0"]').textContent==="1.5 bar"`));
     await js(`document.getElementById("set4").value="12.5"`);
     await click('[data-ioset="4"]');

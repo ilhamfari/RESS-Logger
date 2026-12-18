@@ -81,6 +81,9 @@ struct ModbusDeviceDraft {
 class ModbusConfigManager {
 public:
     static bool load(ModbusSystemConfig &cfg);
+    // True if the last load() found no usable file and made the factory setup
+    // (a new ESP32). Such a setup must not replace the one in the STM32.
+    static bool lastLoadWasDefault();
     static bool save(ModbusSystemConfig &cfg);
     static void resetDefaults(ModbusSystemConfig &cfg);
     static bool validate(const ModbusSystemConfig &cfg, String &reason);

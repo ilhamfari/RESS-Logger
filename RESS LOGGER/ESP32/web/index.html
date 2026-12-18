@@ -5,14 +5,14 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>RESS Logger</title>
 <style>
-:root{--bg:#f9fbfa;--side:#f2f6f3;--card:#fff;--line:#e2e7e3;--text:#121613;--muted:#646e68;--accent:#3f8751;--onaccent:#fff;--soft:#e8f2ea;--ok:#2f7a44;--oksoft:#e3f1e6;--warn:#8a5a00;--warnsoft:#fcf0d5;--bad:#b23a36;--badsoft:#fbe9e8;--off:#eef1ef;--mono:ui-monospace,Consolas,monospace}
-html[data-theme=dark]{--bg:#101412;--side:#141a16;--card:#181f1a;--line:#2a342d;--text:#e9efea;--muted:#98a59c;--accent:#63b476;--onaccent:#0b140d;--soft:#1f3125;--ok:#77cd8b;--oksoft:#1c3423;--warn:#eebc5c;--warnsoft:#3a2e16;--bad:#f58d88;--badsoft:#3f2221;--off:#232b25}
+:root{--bg:#f9fbfa;--side:#f2f6f3;--card:#fff;--line:#e2e7e3;--text:#121613;--muted:#646e68;--accent:#3f8751;--onaccent:#fff;--soft:#e8f2ea;--ok:#2f7a44;--oksoft:#e3f1e6;--warn:#8a5a00;--warnsoft:#fcf0d5;--bad:#b23a36;--badsoft:#fbe9e8;--off:#eef1ef;--blue:#2f6fb0;--mono:ui-monospace,Consolas,monospace}
+html[data-theme=dark]{--bg:#101412;--side:#141a16;--card:#181f1a;--line:#2a342d;--text:#e9efea;--muted:#98a59c;--accent:#63b476;--onaccent:#0b140d;--soft:#1f3125;--ok:#77cd8b;--oksoft:#1c3423;--warn:#eebc5c;--warnsoft:#3a2e16;--bad:#f58d88;--badsoft:#3f2221;--off:#232b25;--blue:#6aa5e6}
 *{box-sizing:border-box}
 body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text)}
 svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 aside{position:fixed;top:0;bottom:0;left:0;width:96px;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;padding:12px 8px;gap:8px;z-index:3}
 .logo{width:44px;height:44px;border-radius:10px;background:var(--accent);color:var(--onaccent);display:grid;place-items:center;font-weight:800;margin-bottom:14px}
-aside a{width:74px;padding:9px 0;border-radius:10px;display:flex;flex-direction:column;align-items:center;gap:4px;text-decoration:none;color:var(--muted);font-size:12px}
+aside a{width:74px;padding:9px 0;border-radius:10px;display:flex;flex-direction:column;align-items:center;gap:4px;text-decoration:none;color:var(--muted);font-size:12px;text-align:center;line-height:1.2}
 aside a.on{background:var(--accent);color:var(--onaccent)}
 aside .push{margin-top:auto}
 header{position:sticky;top:0;margin-left:96px;height:58px;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 26px;background:var(--bg);border-bottom:1px solid var(--line);z-index:2}
@@ -54,6 +54,15 @@ th{font-size:13px}tr:last-child td{border-bottom:0}
 .path{display:flex;gap:6px;margin-bottom:14px}.node{flex:1;background:var(--card);border:1px solid var(--line);border-top:3px solid var(--accent);border-radius:10px;padding:10px 12px;min-width:0}
 .node.w{border-top-color:var(--warn)}.node.b{border-top-color:var(--bad)}.node b{display:block}.arrow{align-self:center;color:var(--muted)}
 .meter{height:8px;background:var(--off);border-radius:99px;overflow:hidden;margin:8px 0}.meter i{display:block;height:100%;width:0;background:var(--accent)}
+.sect{display:flex;align-items:baseline;gap:10px;margin:22px 0 6px}.sect h2{margin:0;font-size:18px}
+.grp{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin:14px 0 8px}
+.grp.an{color:var(--accent)}.grp.dg{color:var(--blue)}
+.io{margin:0}
+.io .big{display:block;font-size:26px;margin:6px 0 2px}.io.dg .big{color:var(--blue)}
+.io .meter i{background:var(--accent)}
+.io .fields{grid-template-columns:repeat(auto-fit,minmax(130px,1fr));margin-top:10px}
+.iogrid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(250px,1fr))}
+.bars{display:inline-flex;gap:2px;align-items:flex-end;height:15px;vertical-align:middle;margin-right:6px}.bars i{width:4px;background:var(--line);border-radius:1px}.bars i:nth-child(1){height:5px}.bars i:nth-child(2){height:8px}.bars i:nth-child(3){height:11px}.bars i:nth-child(4){height:15px}.bars i.on{background:var(--accent)}
 .save{position:sticky;bottom:10px;background:var(--card);border:1px solid var(--accent);border-radius:12px;padding:10px 14px;box-shadow:0 6px 20px #0002}
 code,pre{font-family:var(--mono);background:var(--off);border-radius:6px}code{padding:2px 6px;overflow-wrap:anywhere}pre{padding:12px;white-space:pre-wrap;overflow-wrap:anywhere}
 .note{border-left:3px solid var(--accent);background:var(--soft);padding:8px 12px;border-radius:0 8px 8px 0;margin-top:12px;font-size:13px}
@@ -83,6 +92,7 @@ legend{font-size:11px;font-weight:700;letter-spacing:.1em;text-transform:upperca
 <header>
   <b id="title"></b>
   <div class="right">
+    <span class="chip" id="lte" hidden></span>
     <span class="chip hide-s" id="clock"></span>
     <span class="chip hide-s mono" id="board">-</span>
     <button id="theme"></button>
@@ -96,7 +106,8 @@ var C=null,S=null,M=null;                       /* settings, live status, Modbus
 var dev=0,edit=null,draft=null,isNew=false,dirty=false,busy=false;
 var testHex=null,testOut="";                    /* "Test a request" input and result */
 var IO=null,ioDirty=false,ioMsg="";             /* board input setup; null if not available */
-var IO_NAMES=["AI1 (AIN0)","AI2 (AIN1)","AI3 (AIN2)","AI4 (AIN3)","DI1 (IN_0)","DI2 (IN_1)"];
+var IO_TAB=["ADC1","ADC2","ADC3","ADC4","DI1","DI2"];       /* fixed inputs of the board, always shown */
+var IO_WIRE=["AIN0: J11 pin 2 or P1 pin 3","AIN1: J11 pin 3 or P1 pin 4","AIN2: J11 pin 4 or P1 pin 5","AIN3: J11 pin 5 or P1 pin 6","IN_0: opto input (PA5)","IN_1: opto input (PA6)"];
 var DERIVED=[3,4,5];                            /* Multiply, Add, Average 3 */
 /* Time zones, minutes from UTC */
 var ZONES=[-720,-660,-600,-570,-540,-480,-420,-360,-300,-240,-210,-180,-120,-60,0,60,120,180,210,240,270,300,330,345,360,390,420,480,525,540,570,600,630,660,720,765,780,840];
@@ -133,7 +144,17 @@ function lastValue(i,key){
 }
 function withUnit(i,key,unit){var v=lastValue(i,key);return v==="-"?v:v+" "+unit;}
 function inputText(x){return x&&x.v!==undefined?x.v+(x.u?" "+x.u:""):"-";}
-function inputValue(i){return inputText(S&&S.io&&S.io.find(function(x){return x.c===i;}));}
+function inputValue(i){
+  var x=S&&S.io&&S.io.find(function(v){return v.c===i;});
+  if(x&&x.v!==undefined&&i>=4&&IO&&+IO.ch[i].mode===1)return +x.v?"ON":"OFF";
+  return inputText(x);
+}
+/* Share of the scale (0-100) for the meter of an analog input. */
+function inputPct(i){
+  var x=S&&S.io&&S.io.find(function(v){return v.c===i;}),c=IO&&IO.ch[i];
+  if(!x||x.v===undefined||!c||+c.high===+c.low)return 0;
+  return Math.max(0,Math.min(100,(x.v-c.low)/(c.high-c.low)*100));
+}
 function inputsCard(){
   if(!S.io||!S.io.length)return "";
   return '<div class="card"><h2>Board inputs</h2><div class="muted small mono">io</div><div class="values">'+S.io.map(function(x){return '<div class="val"><span>'+esc(x.n||x.k)+"</span><b>"+esc(inputText(x))+"</b></div>";}).join("")+"</div></div>";
@@ -321,8 +342,8 @@ function templateRows(d){
 }
 function devicesPage(){
   if(!M){
-    Promise.all([json("/api/modbus"),json("/api/templates").catch(function(){return {list:[]};}),json("/api/io").catch(function(){return null;})])
-    .then(function(r){M=r[0];TPL=r[1].list;if(!ioDirty){IO=r[2];ioMsg="";}render();}).catch(fail);
+    Promise.all([json("/api/modbus"),json("/api/templates").catch(function(){return {list:[]};})])
+    .then(function(r){M=r[0];TPL=r[1].list;render();}).catch(fail);
     return "Loading...";
   }
   var list=M.devices.map(function(x,i){return i;}).filter(function(i){return used(M.devices[i]);});
@@ -331,7 +352,7 @@ function devicesPage(){
   var h='<h1>Devices</h1><p class="sub">'+list.length+" of "+M.devices.length+" devices &middot; "+total+" of "+M.total+" points &middot; configuration revision "+M.rev+" &middot; read-only Modbus RTU FC03/FC04</p>";
   h+='<div class="tabs">'+list.map(function(i){var x=M.devices[i];return '<button class="'+(i===dev?"on":"")+'" data-dev="'+i+'">'+esc(x.name||("Device "+(i+1)))+' <span class="muted">'+x.pts.length+"</span></button>";}).join("")+
     '<button class="primary" data-newdev="1"'+(list.length>=M.devices.length||full?" disabled":"")+">+ Add device</button></div>";
-  if(!list.length)return h+inputsForm()+(dirty?saveBar():"");
+  if(!list.length)return h+(dirty?saveBar():"");
   h+='<div class="card"><div class="row"><h2>Connection <span id="dstate">'+devState(dev)+'</span></h2><span class="row"><label><input type="checkbox" data-k="en"'+(+d.en?" checked":"")+'>Enabled</label><button class="danger" data-rmdev="1">Remove device</button></span></div><div class="fields">'+
     field("Display name",d.name,'maxlength="24" data-k="name"')+field("Payload device key",d.key,'maxlength="12" data-k="key"')+
     select("RS485 port",[[0,"RS485-1"],[1,"RS485-2"],[2,"RS485-3"]],d.ch,'data-k="ch"')+field("Slave ID",d.slave,'type="number" min="1" max="247" data-k="slave"')+
@@ -344,7 +365,7 @@ function devicesPage(){
       return '<tr><td><input type="checkbox" data-use="'+i+'"'+(+p[0]?" checked":"")+' aria-label="Use point"></td><td>'+esc(p[3]||p[2])+'<div class="muted small mono">'+esc(p[2])+'</div></td><td class="hide-s mono">'+(calc?"calculated":"FC0"+p[5]+" @ "+p[6])+'</td><td class="hide-s">'+esc(calc?M.calc[p[12]]:M.types[p[8]])+'</td><td data-v="'+esc(p[2])+'" data-u="'+esc(p[4])+'">'+esc(withUnit(dev,p[2],p[4]))+'</td><td class="act"><button data-edit="'+i+'">Edit</button> <button class="danger" data-del="'+i+'">Delete</button></td></tr>';
     }).join("")+"</tbody></table></div>";
   h+='<div class="card"><h2>Test a request</h2><p class="muted small">Reads once from this device\'s RS485 port with the settings above (saved or not). Functions 01 to 04 only; the CRC is added for you.</p><div class="row" style="flex-wrap:nowrap"><input id="hex" class="mono" maxlength="23" aria-label="Request bytes" value="'+esc(testHex===null?defaultHex(d):testHex)+'" style="margin:0"><button data-test="1">Send</button></div><div class="small mono" id="hexout">'+testOut+"</div></div>";
-  return h+inputsForm()+(dirty?saveBar():"");
+  return h+(dirty?saveBar():"");
 }
 
 /* ---------- board inputs ---------- */
@@ -352,27 +373,45 @@ function devicesPage(){
 function ioAttr(i,f){return 'data-io="'+i+'" data-f="'+f+'" ';}
 function ioField(i,f,label,attr){return field(label,IO.ch[i][f],ioAttr(i,f)+(attr||""));}
 function ioSelect(i,f,label,list){return select(label,list,IO.ch[i][f],ioAttr(i,f));}
-function inputRow(c,i){
-  var analog=i<4,mode=+c.mode,num='type="number" step="any"';
-  var h="<fieldset><legend>"+IO_NAMES[i]+'</legend><div style="padding:4px 12px 10px"><div class="fields">'+
-    ioSelect(i,"mode","Mode",analog?[[0,"Off"],[1,"0-10 V"],[2,"4-20 mA"]]:[[0,"Off"],[1,"On / off"],[2,"Pulse counter"]]);
-  if(!mode)return h+"</div></div></fieldset>";
-  h+=ioField(i,"key","MQTT key",'maxlength="12"')+ioField(i,"label","Label",'maxlength="24"');
-  if(!analog)h+=ioSelect(i,"invert","Active when",[[0,"Signal applied"],[1,"No signal"]]);
-  if(analog||mode===2)h+=ioField(i,"unit","Unit",'maxlength="8"')+ioField(i,"dec","Decimals",'type="number" min="0" max="'+(analog?4:3)+'"');
-  if(analog)h+=ioField(i,"low",mode===2?"Value at 4 mA":"Value at 0 V",num)+ioField(i,"high",mode===2?"Value at 20 mA":"Value at 10 V",num);
-  if(analog&&mode===2)h+=ioField(i,"param","Shunt resistor (ohm)",num);
-  if(!analog&&mode===2)h+=ioField(i,"param","Pulses per unit",num);
-  h+='</div><p class="small">Now: <b data-iov="'+i+'">'+esc(inputValue(i))+"</b></p>";
-  if(!analog&&mode===2)h+='<div class="row" style="justify-content:flex-start"><input id="set'+i+'" type="number" min="0" step="any" placeholder="New total" aria-label="New total" style="width:170px;margin:0"><button data-ioset="'+i+'">Set counter</button></div>';
-  return h+"</div></fieldset>";
+/* The inputs are part of the board, so they are always shown and cannot be removed.
+ * Analog (green, with a meter) and digital (blue, ON/OFF or count) look different. */
+function inputCard(i){
+  var c=IO.ch[i],analog=i<4,mode=+c.mode,num='type="number" step="any"';
+  var h='<div class="card io '+(analog?"an":"dg")+'"><div class="row"><h2>'+IO_TAB[i]+(mode&&c.label?' <span class="muted small">'+esc(c.label)+"</span>":"")+'</h2><span class="muted small mono">'+IO_WIRE[i]+"</span></div>";
+  if(mode){
+    h+='<b class="big" data-iov="'+i+'">'+esc(inputValue(i))+"</b>";
+    if(analog)h+='<div class="meter"><i data-iom="'+i+'" style="width:'+inputPct(i)+'%"></i></div><div class="row small muted"><span>'+esc(c.low)+'</span><span>'+esc(c.high)+" "+esc(c.unit)+"</span></div>";
+  }
+  h+='<div class="fields">'+ioSelect(i,"mode","Mode",analog?[[0,"Off"],[1,"0-10 V"],[2,"4-20 mA"]]:[[0,"Off"],[1,"On / off"],[2,"Pulse counter"]]);
+  if(mode){
+    h+=ioField(i,"key","MQTT key",'maxlength="12"')+ioField(i,"label","Label",'maxlength="24"');
+    if(!analog)h+=ioSelect(i,"invert","Active when",[[0,"Signal applied"],[1,"No signal"]]);
+    if(analog||mode===2)h+=ioField(i,"unit","Unit",'maxlength="8"')+ioField(i,"dec","Decimals",'type="number" min="0" max="'+(analog?4:3)+'"');
+    if(analog)h+=ioField(i,"low",mode===2?"Value at 4 mA":"Value at 0 V",num)+ioField(i,"high",mode===2?"Value at 20 mA":"Value at 10 V",num);
+    if(analog&&mode===2)h+=ioField(i,"param","Shunt resistor (ohm)",num);
+    if(!analog&&mode===2)h+=ioField(i,"param","Pulses per unit",num);
+  }
+  h+="</div>";
+  if(!analog&&mode===2)h+='<div class="row" style="justify-content:flex-start;margin-top:10px"><input id="set'+i+'" type="number" min="0" step="any" placeholder="New total" aria-label="New total" style="width:150px;margin:0"><button data-ioset="'+i+'">Set counter</button></div>';
+  if(analog&&mode===2)h+='<p class="small muted">Needs a shunt from the terminal to GND (none on the board). No value below 3.6 mA or above 21 mA.</p>';
+  if(!analog&&mode===2)h+='<p class="small muted">Misses pulses while the logger is off. Up to 25 pulses per second.</p>';
+  return h+"</div>";
 }
-function inputsForm(){
+/* Own page: the inputs are fixed on the board, so they are not mixed with the Modbus devices. */
+var ioTried=false;
+function inputsPage(){
+  if(!IO){
+    if(!ioTried){ioTried=true;json("/api/io").then(function(j){IO=j;render();}).catch(function(){ioTried=false;IO=false;render();});}
+    return IO===false?'<h1>Analog-Digital</h1><p class="muted">The input settings are not available. Is the gateway firmware up to date?</p>':"Loading...";
+  }
+  return '<h1>Analog-Digital</h1><p class="sub">The inputs of the board. Published as device <span class="mono">io</span>.</p>'+inputsSection();
+}
+function inputsSection(){
   if(!IO)return "";
-  return '<div class="card"><h2>Board inputs</h2><p class="muted small">The logger\'s own terminals, published as device <span class="mono">io</span>. Saved separately from the Modbus devices.</p>'+
-    IO.ch.map(inputRow).join("")+
-    '<div class="note">4-20 mA needs a shunt resistor from the input terminal to GND. A broken 4-20 mA loop sends no value. A counter misses pulses while the logger is off.</div>'+
-    '<p><button class="primary" data-iosave="1">Save inputs</button> <span class="small" id="iomsg">'+esc(ioMsg)+"</span></p></div>";
+  var cards=function(from,to){var o="";for(var i=from;i<to;i++)o+=inputCard(i);return o;};
+  return '<div class="grp an">Analog inputs &middot; ADS1115</div><div class="iogrid">'+cards(0,4)+"</div>"+
+    '<div class="grp dg">Digital inputs &middot; isolated</div><div class="iogrid">'+cards(4,6)+"</div>"+
+    '<p><button class="primary" data-iosave="1">Save inputs</button> <span class="small muted">Saves all six inputs. No reboot.</span> <span class="small" id="iomsg">'+esc(ioMsg)+"</span></p>";
 }
 function ioNote(t){ioMsg=t;if($("iomsg"))$("iomsg").textContent=t;}
 function saveInputs(){
@@ -522,6 +561,58 @@ function restarting(){
 }
 function saveSettings(data){api("/settings",form(data)).then(restarting).catch(fail);}
 
+/* ---------- 4G / LTE ---------- */
+var LINKS=[[0,"Wi-Fi only (4G module off)"],[1,"Wi-Fi first, 4G as failover"],[2,"4G first, Wi-Fi as failover"],[3,"4G only"]];
+var AUTHS=[[0,"None"],[1,"PAP"],[2,"CHAP"]];
+var QUALITY=["No signal","Poor","Fair","Good","Excellent"];
+var REGS={0:"Not registered",1:"Registered (home)",2:"Searching",3:"Denied",4:"Unknown",5:"Registered (roaming)"};
+function lteBars(n){var h="";for(var i=1;i<=4;i++)h+="<i"+(i<=n?' class="on"':"")+"></i>";return '<span class="bars">'+h+"</span>";}
+function lteDbm(L){return L.rsrp!==undefined?L.rsrp+" dBm (RSRP)":L.rssi!==undefined?L.rssi+" dBm":"-";}
+function lteChip(){
+  var el=$("lte"),L=S&&S.lte;if(!el)return;
+  if(!L||L.st==="off"){el.hidden=true;return;}
+  el.hidden=false;
+  el.innerHTML=L.st==="ready"?"4G "+lteBars(L.bars)+esc(L.ok?(L.op||"online"):"no network"):L.st==="failed"?"4G error":"4G starting";
+}
+function lteLive(){
+  var L=S&&S.lte;
+  if(!L)return '<p class="muted">Waiting for the status...</p>';
+  if(L.st==="off")return "<p>"+pill("off","Module off")+'</p><p class="small muted">The 4G module is switched off in "Wi-Fi only" mode. Choose another mode and save.</p>';
+  if(L.st==="failed")return "<p>"+pill("bad","No answer from the module")+'</p><p class="small muted">Check the module power, the antenna and the SIM. The gateway tries again after 10 minutes.</p>';
+  if(L.st!=="ready")return "<p>"+pill("warn",L.st==="restarting"?"Restarting the module":"Module starting")+"</p>";
+  if(!L.read)return "<p>"+pill("warn","Reading the module")+"</p>";
+  return "<p>"+pill(L.ok?"ok":"warn",L.ok?"Registered":"Not registered")+"</p>"+
+  '<table class="status"><tbody>'+
+  "<tr><td>Signal</td><td>"+lteBars(L.bars)+"<b>"+QUALITY[L.bars]+"</b> &middot; "+lteDbm(L)+(L.rsrq!==undefined?" &middot; RSRQ "+L.rsrq+" dB":"")+"</td></tr>"+
+  "<tr><td>Operator</td><td>"+esc(L.op||"-")+"</td></tr>"+
+  "<tr><td>Network</td><td>"+esc((L.tech||"-")+(L.band?", "+L.band:""))+"</td></tr>"+
+  "<tr><td>Registration</td><td>"+esc(REGS[L.reg]||"-")+"</td></tr>"+
+  "<tr><td>SIM</td><td>"+esc(L.sim||"-")+(L.plmn?" &middot; network code "+esc(L.plmn):"")+"</td></tr>"+
+  "<tr><td>Module firmware</td><td class='mono'>"+esc(L.rev||"-")+"</td></tr></tbody></table>";
+}
+function lteNote(t){if($("ltemsg"))$("ltemsg").textContent=t;}
+function ltePage(){
+  return '<h1>4G / LTE</h1><p class="sub">EC200 module: link mode, signal and APN. Changes apply at once, without a restart.</p>'+
+  '<div class="card"><h2>Link mode</h2><div class="fields">'+select("Link for the MQTT data",LINKS,C.link_mode,'data-lte="link_mode"')+'</div><p class="small muted">Every mode except "Wi-Fi only" switches the 4G module on. The automatic change between the links is not built yet: for now MQTT still uses Wi-Fi.</p></div>'+
+  '<div class="card"><h2>Signal and network</h2><div id="ltelive">'+lteLive()+"</div></div>"+
+  '<div class="card"><h2>APN</h2><div class="fields">'+select("APN mode",[[1,"Auto"],[0,"Manual"]],+C.apn_auto?1:0,'data-lte="apn_auto"')+'</div>'+
+  '<p class="small muted">Auto: the APN the network gives, otherwise a built-in table by operator (Telkomsel: internet). Choose Manual for another card or a private APN.</p>'+
+  '<div id="apnman"'+(+C.apn_auto?" hidden":"")+'><div class="fields">'+field("APN",C.apn,'data-lte="apn" maxlength="47" placeholder="internet"')+field("APN user (optional)",C.apn_user,'data-lte="apn_user" maxlength="31"')+
+  '<label>APN password (optional)<div class="pwd"><input type="password" data-lte="apn_pass" maxlength="31" placeholder="'+(C.apn_pass_set?"leave empty to keep current":"not set")+'"><button type="button" data-show="1">Show</button></div></label>'+
+  select("Login type",AUTHS,C.apn_auth,'data-lte="apn_auth"')+"</div></div></div>"+
+  '<div class="save row"><span id="ltemsg" class="muted">No unsaved changes</span><button class="primary" data-ltesave="1">Save 4G settings</button></div>';
+}
+function saveLte(t){
+  var d={},oldUser=C.apn_user;
+  document.querySelectorAll("#view [data-lte]").forEach(function(el){d[el.dataset.lte]=el.value;});
+  t.disabled=true;lteNote("Saving...");
+  api("/api/lte",form(d)).then(function(){
+    C.link_mode=+d.link_mode;C.apn_auto=+d.apn_auto;C.apn=d.apn;C.apn_user=d.apn_user;C.apn_auth=+d.apn_auth;
+    if(d.apn_pass)C.apn_pass_set=true;else if(d.apn_user!==oldUser)C.apn_pass_set=false;
+    lteNote("Saved.");setTimeout(poll,1500);
+  }).catch(function(e){lteNote(e.message||"Save failed");}).finally(function(){t.disabled=false;});
+}
+
 /* ---------- system ---------- */
 function systemPage(){
   return '<h1>System</h1><p class="sub">Board '+esc(C.board_id)+" &middot; firmware "+esc(C.fw)+"</p>"+
@@ -549,6 +640,8 @@ function upload(){
 var PAGES={
   dashboard:[dashboard,"Dashboard",'<path d="M4 18a8 8 0 1 1 16 0z"/><path d="M12 15l4-4"/>'],
   devices:[devicesPage,"Devices",'<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>'],
+  inputs:[inputsPage,"Analog-Digital",'<path d="M3 12h4l2-6 4 12 2-6h6"/>'],
+  lte:[ltePage,"4G LTE",'<path d="M4 20v-4M9 20v-8M14 20V8M19 20V4"/>'],
   settings:[settings,"Settings",'<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>'],
   system:[systemPage,"System",'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>']
 };
@@ -569,13 +662,17 @@ function poll(){
   if(!C||document.hidden||busy||page()==="settings")return;
   busy=true;
   json("/api/status").then(function(s){
-    S=s;var p=page();
-    if(p==="dashboard")$("view").innerHTML=dashboard();
+    S=s;var p=page();lteChip();
+    if(p==="lte"){if($("ltelive"))$("ltelive").innerHTML=lteLive();}
+    else if(p==="dashboard")$("view").innerHTML=dashboard();
     else if(p==="system"&&$("ntp"))$("ntp").textContent=s.sys.ntp;
+    else if(p==="inputs"&&IO){
+      document.querySelectorAll("[data-iov]").forEach(function(el){el.textContent=inputValue(+el.dataset.iov);});
+      document.querySelectorAll("[data-iom]").forEach(function(el){el.style.width=inputPct(+el.dataset.iom)+"%";});
+    }
     else if(p==="devices"&&M){
       if($("dstate"))$("dstate").innerHTML=devState(dev);
       document.querySelectorAll("[data-v]").forEach(function(el){el.textContent=withUnit(dev,el.dataset.v,el.dataset.u);});
-      document.querySelectorAll("[data-iov]").forEach(function(el){el.textContent=inputValue(+el.dataset.iov);});
     }
   }).catch(function(){}).finally(function(){busy=false;});
 }
@@ -605,6 +702,7 @@ document.addEventListener("click",function(e){
   else if(s.close){closeEditor(false);render();}
   else if(s.save)save();
   else if(s.iosave)saveInputs();
+  else if(s.ltesave)saveLte(t);
   else if(s.ioset!==undefined)setCounter(+s.ioset);
   else if(s.discard){if(confirm("Discard your changes?")){dirty=false;M=null;render();}}
   else if(s.scan)scan();
@@ -626,7 +724,9 @@ document.addEventListener("click",function(e){
 function json2(url){return fetch(url,{method:"POST"}).then(function(r){return r.json();}).catch(function(){return {error:"Connection error"};});}
 document.addEventListener("input",function(e){
   var el=e.target,v=el.type==="checkbox"?(el.checked?1:0):el.value;
-  if(el.id==="hex")testHex=v;
+  if(el.dataset.lte==="apn_auto"){$("apnman").hidden=el.value==="1";lteNote("Unsaved changes");}
+  else if(el.dataset.lte){lteNote("Unsaved changes");}
+  else if(el.id==="hex")testHex=v;
   else if(el.id==="tpl"){tplSel=v;tplMsg="";$("tplmsg").textContent="";$("tpldel").hidden=v.charAt(0)!=="#";}
   else if(el.dataset.p!==undefined){
     var i=+el.dataset.p;draft[i]=v;

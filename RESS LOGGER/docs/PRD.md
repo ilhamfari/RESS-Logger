@@ -6,7 +6,7 @@ RESS Logger is a data acquisition unit, data logger and IoT gateway, used for In
 
 ## 1. Overview
 
-It reads power meters, inverters and board inputs, keeps the records on the device and sends them by MQTT. Phases 1 and 2 and the recording system are tested on the board. Phase 3 is written but not tested on the board. Phases 4 to 7 are not started.
+It reads power meters, inverters and board inputs, keeps the records on the device and sends them by MQTT. Phases 1 and 2 and the recording system are tested on the board. Phase 3: the analog inputs are tested on the board (15 Dec 2026); the digital inputs are not tested yet. Phases 4 to 7 are not started.
 
 The product must:
 
@@ -32,7 +32,7 @@ The board has two processors: an STM32F407VGT6 for measurement and storage, and 
 | SD card | SPI, chip select PA4 | Yes |
 | Relays | 2 outputs (PA7, PC0), terminals J19 and J20 | Yes |
 | Digital inputs | 2 isolated (PA5, PA6), active low | Yes, not tested |
-| Analog inputs | 4 channels on ADS1115, divider x0.3, no shunt | Yes, not tested |
+| Analog inputs | 4 channels on ADS1115, divider x0.3, no shunt | Yes. Works on the board (15 Dec 2026); 4-20 mA not tested |
 | Ethernet | W5500 on the STM32 | Chip detection only |
 | LTE | EC200EU on a 7-pin header, ESP32 side | No |
 | LoRa | RFM95W-915, ESP32 side | No |
@@ -59,6 +59,7 @@ flowchart LR
 - The two processors talk over UART at 460800 baud, in frames `$payload*XX`.
 - MQTT uses payload contract version 3 with QoS 1, on topics `ress/{BoardID}/telemetry`, `/status`, `/cmd` and `/cmd/ack`.
 - The ESP32 keeps the Modbus setup, input setup and device templates. The STM32 keeps its own copy of the setup in EEPROM.
+- The STM32 EEPROM also holds a backup of everything else the user sets on the ESP32 (Wi-Fi, broker, board ID, topics, interval, time zone, 4G, and the names and units of devices, points and inputs). A replaced ESP32 takes it all back; it never overwrites it with defaults.
 
 ## 4. Requirements
 
@@ -72,9 +73,9 @@ Every requirement is a must unless it is marked (should) or (could). These prior
 | A2 | Up to 16 devices and 256 values, at most 64 per device | A full setup loads and logs correctly | Built |
 | A3 | Convert integer, float, bit and text data with scale, offset and calculations | Values match the device display | Built |
 | A4 | Set up devices on the web page, with templates that can be downloaded and uploaded | A new device is logged with no new firmware | Built |
-| A5 | Read 4 analog inputs as 0-10 V | Matches a multimeter at 0, 5 and 10 V | Built |
-| A6 | Read analog inputs as 4-20 mA with an external shunt (should) | Correct value; error when the wire is removed | Built |
-| A7 | Read 2 digital inputs as on/off or pulse counter, up to 25 pulses per second | Total is correct and stays after power off | Built |
+| A5 | Read 4 analog inputs as 0-10 V | Matches a multimeter at 0, 5 and 10 V | Built. Board: works (15 Dec 2026) |
+| A6 | Read analog inputs as 4-20 mA with an external shunt (should) | Correct value; error when the wire is removed | Built, not tested (no shunt yet) |
+| A7 | Read 2 digital inputs as on/off or pulse counter, up to 25 pulses per second | Total is correct and stays after power off | Built, not tested on the board |
 | A8 | Read the 3 RS485 ports at the same time (should) | A slow port does not delay the others | Not built |
 | A9 | Read CAN devices (could) | To be defined | Not built |
 | A10 | Read Modbus TCP devices over Ethernet (should) | A TCP device is read and logged | Not built |
@@ -97,7 +98,7 @@ Every requirement is a must unless it is marked (should) or (could). These prior
 | G2 | Switch 2 relays from web page, MQTT and USB; restore them after restart | The relay changes and the server gets a reply | Built |
 | G3 | Turn the GoodWe inverter off, on and restart from MQTT | The inverter changes state and a reply is sent | Built |
 | G4 | Up to 10 commands per board, relays and Modbus writes (should) | 10 commands can be set up and run | Not built |
-| G5 | Selectable link: Wi-Fi, LTE, LoRa, pairs with failover, or Ethernet (should) | Data still arrives when the first link is off | Partly (Wi-Fi only) |
+| G5 | Selectable link: Wi-Fi, LTE, LoRa, pairs with failover, or Ethernet (should) | Data still arrives when the first link is off | Partly: data over Wi-Fi only. The 4G module, its signal reading, link mode and APN settings are built (not board tested) |
 
 ### Setup, display and maintenance
 
@@ -109,6 +110,7 @@ Every requirement is a must unless it is marked (should) or (could). These prior
 | M4 | Report errors as codes on the USB console | A removed part shows its code | Built |
 | M5 | Show status and errors on a TFT display (should) | To be defined with the display model | Not built |
 | M6 | Protect the web page with a login (could) | Settings cannot be changed without a password | Not built |
+| M7 | Keep every user setting in the STM32 EEPROM, so a replaced or erased ESP32 gets them back | Swap the ESP32: all settings, devices, names and relay states are as before | Built. PC test passes (18 Dec 2026, see HANDOVER); not tested on the board |
 
 ### Rules that always apply
 
@@ -117,6 +119,7 @@ Every requirement is a must unless it is marked (should) or (could). These prior
 - Stored records and MQTT times are UTC. CSV files and screens show local time (default GMT+7).
 - Nothing is recorded until the clock has a valid time.
 - A firmware update keeps the user's setup.
+- A new or erased ESP32 must never overwrite the setup or settings kept in the STM32 (found 18 Dec 2026: a replaced ESP32 sent its defaults and replaced the user's setup).
 - The design fits the memory of the STM32, ESP32, EEPROM and flash, and the web page stays light.
 
 ## 5. Phase plan
@@ -128,9 +131,9 @@ No dates are set for the remaining phases.
 | 1 | Board support: pin map, shared SPI bus, 2 relays, error codes | Tested on board | |
 | 2 | Modbus on 3 RS485 ports, data type conversion | Tested on board; real meter on port 2 only | |
 | Added after 2 | Recording, ESP32 watchdog, 16 devices, templates, time zone | Partly tested | See sections 6 and 7 |
-| 3 | Board inputs: 4 analog (0-10 V, 4-20 mA), 2 digital (on/off, counter) | Built, not tested | Board test, shunt |
-| 4 | TFT display: status and errors on the ESP32 | Not started | Display model |
-| 5 | 4G/LTE (EC200), switching to and from Wi-Fi | Not started | SIM card, APN |
+| 3 | Board inputs: 4 analog (0-10 V, 4-20 mA), 2 digital (on/off, counter) | Analog 0-10 V tested on the board; digital and 4-20 mA not tested | Digital board test, shunt |
+| 4 | TFT display: status and errors on the ESP32. Done last, after phase 7 | Not started | Display model |
+| 5 | 4G/LTE (EC200), switching to and from Wi-Fi. LTE can be the main link or the failover. APN auto by default, manual possible. Signal shown on the web page | Plan agreed. Step 1 (power-on and console `LTE` command) works on the board (15 Dec): SIM ready, Telkomsel LTE band 40, 3 of 4 bars. Power off and power on (by cutting the PWR enable) work on the board (15 Dec). Step 2 (4G LTE web page with signal, link mode and APN settings, background module control) built, not tested on the board. Wiring checked: ESP32 boots with the module, UART is 3.3 V | Telkomsel SIM |
 | 6 | LoRa and CAN | Not started | What each one talks to |
 | 7 | Ethernet, Modbus TCP, MQTT on the STM32, full test, OTA test | Not started | Test network |
 
@@ -156,8 +159,8 @@ None of these has a board result yet. Flash both boards together first, because 
 
 ### Phase 3 inputs
 
+- [x] AI1 to AI4 work on the board (reported by the user, 15 Dec 2026; the exact voltages were not written down)
 - [ ] Both digital inputs read "not active" with nothing connected, then "active" with a signal
-- [ ] AI1 to AI4 match a multimeter at 0 V, about 5 V and about 10 V (`IO` on the console)
 - [ ] Pulse counter: send a known number of pulses, then check the total after power off, with and without BT1
 - [ ] Input records appear on the SD card, in MQTT and on the dashboard
 
@@ -175,6 +178,16 @@ None of these has a board result yet. Flash both boards together first, because 
 - [ ] Inverter off, on and restart from MQTT, with the GoodWe connected
 - [ ] ESP32 firmware update by web upload and by the `fwupdate` command
 
+### Replaced ESP32 (new, 18 Dec 2026)
+
+Flash both boards first. Do this on a board whose settings you have written down.
+
+- [ ] Set Wi-Fi, broker, board ID, interval, time zone and a few devices with names and units on the web page; save; power off
+- [ ] Swap in a new (or erased) ESP32 and flash it. After power-on the web page shows every setting, device, point name and unit as before, and the relays keep their state
+- [ ] The STM32 console shows no "no stored Modbus setup" after the swap, and the setup revision is unchanged
+- [ ] Power the ESP32 a few seconds before the STM32 (or with the STM32 reset button held): the ESP32 waits, sends nothing, and restores when the STM32 answers
+- [ ] An existing board flashed with the new firmware keeps all its settings (nothing reset)
+
 ### Needs something else first
 
 - [ ] 4-20 mA reading and broken-wire error: fit the shunt first (250 ohm, 0.1 %, from the input terminal to GND)
@@ -182,6 +195,15 @@ None of these has a board result yet. Flash both boards together first, because 
 - [ ] 7-day run with no manual reset: the earlier overnight ESP32 stop has no proven cause
 
 ## 8. Known issues, risks and open questions
+
+### Settings backup in the STM32 EEPROM
+
+| Issue | State | Action |
+| --- | --- | --- |
+| Wi-Fi, broker and 4G passwords are stored as plain text in the EEPROM backup (as they are in the ESP32 NVS) | By design for now | Decide on encryption together with the web page login (M6) |
+| An input that is switched off is not stored in the STM32, so a restore brings it back with factory values (its name and unit do come back) | Known limit | None needed |
+| A replacement ESP32 that was used before and has a higher settings or setup revision than the STM32 would win | Cannot be told apart | Use a new ESP32, or erase its flash first |
+| An old STM32 firmware has no backup: with the new ESP32 the setup is sent only after a save on the web page | Known | Flash both boards together |
 
 ### Hardware
 
@@ -192,7 +214,10 @@ None of these has a board result yet. Flash both boards together first, because 
 | No shunt on the analog inputs | By design of this board | Fit an external resistor for 4-20 mA |
 | ESP32 EN has no pull-up; BOOT0 can float | From the drawing, not confirmed | Check on the board |
 | The "3.3 V" rail calculates to 3.5 V | From the drawing, not measured | Measure it |
-| Regulators may run hot with LTE | From the drawing | Check in phase 5 |
+| Regulators may run hot with LTE | From the drawing | Check in phase 5. The module accepts 5-12 V, so it can be fed from 12 V if the 5 V regulator is too hot |
+| EC200 PWR and RESET are on ESP32 strapping pins GPIO45 and GPIO46 | Board check 15 Dec: ESP32 boots with the module plugged in and after reset. Breakout UART is 3.3 V | Also try a cold power-up in phase 5 |
+| EC200 breakout PWR pin is a power-enable level pulled up to about 4.8 V; it goes directly to ESP32 GPIO45 (not 5 V tolerant) | Measured 15 Dec. Firmware now drives the pin (3.3 V high) | J14 pins 6 (RST) and 7 (SLEEP) read 0 V: no problem there. Next PCB: add a series resistor on the PWR line |
+| The old buzzer pin (GPIO15) is the EC200 TX pin | Found by comparing code and drawing | Remove the buzzer code in phase 5 |
 | RS485 direction pins are not driven | Firmware expects auto-direction modules | Confirm the module type |
 
 ### Product
@@ -207,6 +232,6 @@ None of these has a board result yet. Flash both boards together first, because 
 1. What does Indomaker need, and by when?
 2. Who in the team owns each phase?
 3. What accuracy do the analog inputs need?
-4. Which TFT display, SIM card and APN will be used?
+4. Which TFT display will be used? (SIM: Telkomsel first, APN auto by default, decided 15 Dec.)
 5. What do LoRa and CAN connect to?
 6. Should error codes go over MQTT? This adds a new key to the message.

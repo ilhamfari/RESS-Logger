@@ -3,8 +3,14 @@
 #include <Arduino.h>
 #include <LittleFS.h>
 #include <ArduinoJson.h>
+#include <Preferences.h>
+#include "config.h"
 #include "modbus_config.h"
 #include "stm32_uart.h"
+#include "nvs_config.h"
+#include "backup_blob.h"
+#include "restore.h"
+#include "restore_logic.h"
 
 #define CHECK(c) do { if (!(c)) { printf("FAIL esp line %d: %s\n", __LINE__, #c); exit(1); } } while (0)
 
@@ -21,11 +27,18 @@ unsigned stm_record(uint32_t seq);
 void stm_run(void);
 unsigned stm_inputs(void);
 void stm_inputs_roundtrip(void);
+void stm_power_cycle(void);
+int stm_corrupt_backup(unsigned id);
+void stm_erase_eeprom(void);
+uint32_t stm_setup_hash(void);
+void stm_store(void);
+void stm_erase_backups(void);
 }
 
 FakeConsole Serial;
 FakeLink Serial1;
 FakeFS LittleFS;
+FakeNvs g_nvs;
 
 static std::deque<uint8_t> to_esp, to_stm;
 static uint32_t s_ms = 1000;
@@ -33,6 +46,9 @@ static unsigned long bytes_to_esp;
 static int drop_line = -1;                 /* lose the n-th line from the STM32 */
 static std::string s_line;
 static int s_lines;
+static bool s_mute;                        /* the STM32 neither hears nor answers */
+static int s_frames_to_stm;                /* frames the ESP32 wrote */
+static int s_cut_after = -1;               /* mute after this many frames: a power cut */
 
 extern "C" void link_to_esp(const uint8_t *d, size_t n)
 {
@@ -41,16 +57,29 @@ extern "C" void link_to_esp(const uint8_t *d, size_t n)
     {
         s_line += (char)d[i];
         if (d[i] != '\n') continue;
-        if (s_lines++ != drop_line) for (char c : s_line) to_esp.push_back((uint8_t)c);
+        if (s_lines++ != drop_line && !s_mute) for (char c : s_line) to_esp.push_back((uint8_t)c);
         s_line.clear();
     }
 }
-static void pump() { while (!to_stm.empty()) { uint8_t b = to_stm.front(); to_stm.pop_front(); stm_feed(b); } }
+static void pump()
+{
+    while (!to_stm.empty())
+    {
+        uint8_t b = to_stm.front();
+        to_stm.pop_front();
+        if (!s_mute) stm_feed(b);
+    }
+}
 uint32_t millis() { return s_ms; }
 void delay(uint32_t ms) { s_ms += ms; pump(); }
 int FakeLink::available() { return (int)to_esp.size(); }
 int FakeLink::read() { uint8_t b = to_esp.front(); to_esp.pop_front(); return b; }
-size_t FakeLink::write(const uint8_t *d, size_t n) { for (size_t i = 0; i < n; i++) to_stm.push_back(d[i]); return n; }
+size_t FakeLink::write(const uint8_t *d, size_t n)
+{
+    if (s_cut_after >= 0 && s_frames_to_stm++ >= s_cut_after) { s_mute = true; s_cut_after = -1; }
+    for (size_t i = 0; i < n; i++) to_stm.push_back(d[i]);
+    return n;
+}
 
 static TelemetrySnapshot s_got;
 static int s_got_count;
@@ -275,6 +304,7 @@ static void InputsOnly(ModbusSystemConfig &cfg)
     STM32UARTBridge::requestLive();
     pump();
     STM32UARTBridge::process();
+    delay(5);                                  /* the page time stamp is "now | 1": let the clock pass it */
     CHECK(STM32UARTBridge::getLiveDevices() != nullptr);
     CheckInputs(*STM32UARTBridge::getLiveDevices());
 
@@ -293,8 +323,448 @@ static void InputsOnly(ModbusSystemConfig &cfg)
     printf("board inputs ok: with 16 devices, alone, and in MQTT form\n");
 }
 
+/* ======================================================================
+ * A replaced ESP32: it must take the old settings back from the STM32 and
+ * never overwrite them with its defaults.
+ * ====================================================================== */
+
+static void SetUserSettings(SystemConfig &c)
+{
+    NVSConfigManager::resetDefaults(c);
+    strlcpy(c.wifi_ssid, "Plant,Wifi", sizeof(c.wifi_ssid));           /* commas and quotes: */
+    strlcpy(c.wifi_pass, "pa,ss\"w0rd;&", sizeof(c.wifi_pass));          /* no framing trouble */
+    strlcpy(c.mqtt_server, "broker.example.com", sizeof(c.mqtt_server));
+    c.mqtt_port = 1884;
+    strlcpy(c.board_id, "RB-USER-01", sizeof(c.board_id));
+    strlcpy(c.mqtt_user, "user,one", sizeof(c.mqtt_user));
+    strlcpy(c.mqtt_pass, "secret,pass", sizeof(c.mqtt_pass));
+    c.send_interval_min = 5;
+    c.tz_minutes = 480;
+    strlcpy(c.topic_telemetry, "plant/telemetry", sizeof(c.topic_telemetry));
+    strlcpy(c.topic_status, "plant/status", sizeof(c.topic_status));
+    strlcpy(c.topic_cmd, "plant/cmd", sizeof(c.topic_cmd));
+    std::string url = "https://updates.example.com/" + std::string(340, 'u') + ".json";
+    strlcpy(c.ota_manifest_url, url.c_str(), sizeof(c.ota_manifest_url));
+    c.link_mode = LINK_LTE_THEN_WIFI;
+    c.apn_auto = false;
+    c.apn_auth = APN_AUTH_PAP;
+    strlcpy(c.apn, "internet.example", sizeof(c.apn));
+    strlcpy(c.apn_user, "apnuser", sizeof(c.apn_user));
+    strlcpy(c.apn_pass, "apn,pass", sizeof(c.apn_pass));
+    c.revision = 3;
+}
+
+static void SameSettings(const SystemConfig &a, const SystemConfig &b)
+{
+    CHECK(strcmp(a.wifi_ssid, b.wifi_ssid) == 0 && strcmp(a.wifi_pass, b.wifi_pass) == 0);
+    CHECK(strcmp(a.mqtt_server, b.mqtt_server) == 0 && a.mqtt_port == b.mqtt_port);
+    CHECK(strcmp(a.board_id, b.board_id) == 0 && strcmp(a.mqtt_user, b.mqtt_user) == 0);
+    CHECK(strcmp(a.mqtt_pass, b.mqtt_pass) == 0);
+    CHECK(a.send_interval_min == b.send_interval_min && a.tz_minutes == b.tz_minutes);
+    CHECK(strcmp(a.topic_telemetry, b.topic_telemetry) == 0 && strcmp(a.topic_status, b.topic_status) == 0);
+    CHECK(strcmp(a.topic_cmd, b.topic_cmd) == 0 && strcmp(a.ota_manifest_url, b.ota_manifest_url) == 0);
+    CHECK(a.link_mode == b.link_mode && a.apn_auto == b.apn_auto && a.apn_auth == b.apn_auth);
+    CHECK(strcmp(a.apn, b.apn) == 0 && strcmp(a.apn_user, b.apn_user) == 0 && strcmp(a.apn_pass, b.apn_pass) == 0);
+}
+
+static void BuildSetup(ModbusSystemConfig &cfg, IoSystemConfig &io)
+{
+    Full(cfg, "u%02d_val_%02d");
+    for (int slot = 0; slot < 16; slot++)
+    {
+        ModbusDeviceConfig &d = cfg.devices[slot];
+        snprintf(d.display_name, sizeof(d.display_name), "Meter, no. %d", slot);
+        strlcpy(d.template_name, slot % 2 ? "larkin" : "custom", sizeof(d.template_name));
+        for (int i = 0; i < d.point_count; i++)
+        {
+            ModbusPointConfig &p = cfg.points[d.first_point + i];
+            snprintf(p.label, sizeof(p.label), "Reading %d.%d", slot, i);
+            strlcpy(p.unit, i % 3 ? "kW" : "V,Ah", sizeof(p.unit));
+        }
+    }
+    cfg.devices[5].enabled = false;                 /* off, but its points must survive */
+
+    IoConfigManager::resetDefaults(io);
+    auto set = [&](int ch, uint8_t mode, const char *key, const char *label, const char *unit, float high, float param) {
+        IoChannelConfig &c = io.channel[ch];
+        c.mode = mode; strlcpy(c.key, key, sizeof(c.key)); strlcpy(c.label, label, sizeof(c.label));
+        strlcpy(c.unit, unit, sizeof(c.unit)); c.high = high; c.param = param; c.decimals = 2;
+    };
+    set(0, IO_MODE_VOLTAGE, "tank", "Water tank", "%", 100, 250);
+    set(1, IO_MODE_CURRENT, "press", "Pressure", "bar", 16, 249.5f);
+    set(5, IO_MODE_COUNTER, "water", "Water meter", "m3", 0, 1000);
+    strlcpy(io.channel[3].label, "Spare analog", sizeof(io.channel[3].label));   /* off: the label stays */
+}
+
+static void SameSetup(const ModbusSystemConfig &a, const ModbusSystemConfig &b, bool names)
+{
+    CHECK(a.revision == b.revision);
+    for (int slot = 0; slot < MODBUS_DEVICE_SLOTS; slot++)
+    {
+        const ModbusDeviceConfig &x = a.devices[slot], &y = b.devices[slot];
+        CHECK(x.enabled == y.enabled && strcmp(x.device_key, y.device_key) == 0 && x.slave_id == y.slave_id);
+        CHECK(x.channel == y.channel && x.baud_rate == y.baud_rate && x.serial_format == y.serial_format);
+        CHECK(x.poll_interval_ms == y.poll_interval_ms && x.offline_retry_ms == y.offline_retry_ms);
+        CHECK(x.point_count == y.point_count && x.first_point == y.first_point);
+        if (names) CHECK(strcmp(x.display_name, y.display_name) == 0 && strcmp(x.template_name, y.template_name) == 0);
+        for (int i = 0; i < x.point_count; i++)
+        {
+            const ModbusPointConfig &p = a.points[x.first_point + i], &q = b.points[y.first_point + i];
+            CHECK(p.enabled == q.enabled && p.publish == q.publish && strcmp(p.key, q.key) == 0);
+            CHECK(p.function_code == q.function_code && p.address == q.address && p.register_count == q.register_count);
+            CHECK(p.data_type == q.data_type && p.scale == q.scale && p.offset == q.offset && p.decimals == q.decimals);
+            CHECK(p.transform == q.transform && p.auxiliary_address == q.auxiliary_address);
+            CHECK(p.transform_parameter == q.transform_parameter && p.source_a == q.source_a);
+            CHECK(p.source_b == q.source_b && p.source_c == q.source_c);
+            if (names) CHECK(strcmp(p.label, q.label) == 0 && strcmp(p.unit, q.unit) == 0);
+        }
+    }
+}
+
+static void SameInputs(const IoSystemConfig &a, const IoSystemConfig &b, bool names)
+{
+    for (int ch = 0; ch < IO_COUNT; ch++)
+    {
+        const IoChannelConfig &x = a.channel[ch], &y = b.channel[ch];
+        CHECK(x.mode == y.mode);
+        if (x.mode != IO_MODE_OFF)      /* an input that is off is not stored in the STM32 */
+        {
+            CHECK(x.invert == y.invert && x.decimals == y.decimals && strcmp(x.key, y.key) == 0);
+            CHECK(x.low == y.low && x.high == y.high && x.param == y.param);
+        }
+        if (names) CHECK(strcmp(x.label, y.label) == 0 && strcmp(x.unit, y.unit) == 0);
+    }
+}
+
+static void NewEsp32(SystemConfig &settings, ModbusSystemConfig &setup, IoSystemConfig &io)
+{
+    g_nvs.kv.clear();
+    LittleFS.files.clear();
+    memset(&settings, 0, sizeof(settings));
+    NVSConfigManager::loadConfig(settings);
+    CHECK(NVSConfigManager::createdDefaults() && settings.revision == 0);
+    IoConfigManager::load(io);
+    ModbusConfigManager::setInputsInUse(IoConfigManager::anyEnabled(io));
+    ModbusConfigManager::load(setup);
+    CHECK(ModbusConfigManager::lastLoadWasDefault());
+    STM32UARTBridge::setInputs(&io);
+}
+
+static void Decisions()
+{
+    using RestoreLogic::Action;
+    /* setup: only a strictly newer side wins, and silence sends nothing */
+    CHECK(RestoreLogic::setup(false, 0, 2) == Action::HOLD && RestoreLogic::setup(false, 9, 2) == Action::HOLD);
+    CHECK(RestoreLogic::setup(true, 0, 2) == Action::PUSH);       /* an STM32 with nothing */
+    CHECK(RestoreLogic::setup(true, 57, 2) == Action::PULL);      /* a new ESP32: defaults are revision 2 */
+    CHECK(RestoreLogic::setup(true, 5, 6) == Action::PUSH);
+    CHECK(RestoreLogic::setup(true, 6, 6) == Action::NONE);
+    /* settings: revision 0 = defaults */
+    CHECK(RestoreLogic::settings(false, false, 0, 0, false) == Action::HOLD);
+    CHECK(RestoreLogic::settings(false, false, 0, 4, false) == Action::LATER);
+    CHECK(RestoreLogic::settings(true, false, 0, 0, false) == Action::PUSH);
+    CHECK(RestoreLogic::settings(true, true, 3, 0, false) == Action::PULL);
+    CHECK(RestoreLogic::settings(true, true, 3, 4, false) == Action::PUSH);
+    CHECK(RestoreLogic::settings(true, true, 3, 3, true) == Action::NONE);
+    CHECK(RestoreLogic::settings(true, true, 3, 3, false) == Action::PULL);   /* a tie: the STM32 wins */
+}
+
+static void Blobs()
+{
+    static SystemConfig a, b;
+    SetUserSettings(a);
+    static uint8_t buf[BackupBlob::NET_MAX];
+    size_t n = BackupBlob::buildNet(a, buf, sizeof(buf));
+    CHECK(n > 0 && n < BackupBlob::NET_MAX);
+    NVSConfigManager::resetDefaults(b);
+    CHECK(BackupBlob::parseNet(buf, n, b));
+    SameSettings(a, b);
+    CHECK(BackupBlob::buildNet(a, buf, 100) == 0);                    /* too small: refused, not cut */
+
+    /* a tag from a newer firmware is skipped; a cut or garbled blob changes nothing */
+    static uint8_t more[BackupBlob::NET_MAX + 8];
+    memcpy(more, buf, n);
+    more[n] = 200; more[n + 1] = 3; more[n + 2] = 0; more[n + 3] = 1; more[n + 4] = 2; more[n + 5] = 3;
+    NVSConfigManager::resetDefaults(b);
+    CHECK(BackupBlob::parseNet(more, n + 6, b));
+    SameSettings(a, b);
+    NVSConfigManager::resetDefaults(b);
+    CHECK(!BackupBlob::parseNet(buf, n - 5, b));
+    SystemConfig untouched;
+    NVSConfigManager::resetDefaults(untouched);
+    SameSettings(b, untouched);
+    CHECK(!BackupBlob::parseNet(buf, 3, b));
+
+    /* names must belong to this table and revision */
+    static ModbusSystemConfig m1, m2;
+    static IoSystemConfig i1, i2;
+    BuildSetup(m1, i1);
+    m1.revision = 77;
+    static uint8_t names[BackupBlob::NAMES_MAX];
+    size_t k = BackupBlob::buildNames(m1, i1, names, sizeof(names));
+    CHECK(k > 0 && k <= BackupBlob::NAMES_MAX);
+    m2 = m1;
+    for (int s = 0; s < 16; s++) { m2.devices[s].display_name[0] = 0; m2.devices[s].template_name[0] = 0; }
+    for (int i = 0; i < 256; i++) { m2.points[i].label[0] = 0; m2.points[i].unit[0] = 0; }
+    i2 = i1;
+    for (auto &c : i2.channel) { c.label[0] = 0; c.unit[0] = 0; }
+    CHECK(BackupBlob::applyNames(names, k, m2, i2));
+    SameSetup(m1, m2, true);
+    SameInputs(i1, i2, true);
+    m2.revision = 78;
+    CHECK(!BackupBlob::applyNames(names, k, m2, i2));                 /* another revision */
+    m2.revision = 77;
+    m2.devices[0].point_count--;
+    CHECK(!BackupBlob::applyNames(names, k, m2, i2));                 /* another table */
+    printf("backup blobs and decisions ok (settings %u bytes, names %u bytes)\n", (unsigned)n, (unsigned)k);
+}
+
+static void Replacement()
+{
+    s_mute = false;
+    stm_erase_eeprom();
+    g_nvs.kv.clear();
+    LittleFS.files.clear();
+
+    /* --- the real board, set up by the user --- */
+    static SystemConfig user;
+    static ModbusSystemConfig setup;
+    static IoSystemConfig io;
+    SetUserSettings(user);
+    BuildSetup(setup, io);
+    ModbusConfigManager::setInputsInUse(true);
+    String reason;
+    CHECK(IoConfigManager::validate(io, reason) && ModbusConfigManager::validate(setup, reason));
+    CHECK(ModbusConfigManager::save(setup) && IoConfigManager::save(io));
+    STM32UARTBridge::setInputs(&io);
+    CHECK(STM32UARTBridge::sendModbusConfig(setup));
+    CHECK(STM32UARTBridge::namesStored());
+    stm_store();
+    CHECK(NVSConfigManager::saveConfig(user));
+    Restore::syncSettings(user);                       /* the STM32 has no copy yet: ours goes there */
+    auto info = STM32UARTBridge::backupInfo(STM32UARTBridge::BACKUP_NET);
+    CHECK(info.answered && info.present && info.stamp == 3);
+    info = STM32UARTBridge::backupInfo(STM32UARTBridge::BACKUP_NAMES);
+    CHECK(info.present && info.stamp == setup.revision);
+    stm_power_cycle();                                 /* the STM32 restarts from its EEPROM */
+    CHECK(stm_revision() == setup.revision && stm_devices() == 15 && stm_points() == 256);
+    const uint32_t eeprom_before = stm_setup_hash();
+
+    /* --- the ESP32 is replaced: empty NVS, empty LittleFS --- */
+    static SystemConfig fresh;
+    static ModbusSystemConfig fresh_setup;
+    static IoSystemConfig fresh_io;
+    NewEsp32(fresh, fresh_setup, fresh_io);
+    CHECK(fresh_setup.revision == 2);
+    Restore::syncSettings(fresh);
+    SameSettings(fresh, user);
+    CHECK(fresh.revision == 3 && Restore::settingsTrusted() && !Restore::restartRequested());
+    Restore::syncSetup(fresh_setup, fresh_io);
+    SameSetup(fresh_setup, setup, true);
+    SameInputs(fresh_io, io, true);
+    CHECK(Restore::mayPushSetup());
+    CHECK(stm_setup_hash() == eeprom_before);           /* nothing on the STM32 was changed */
+
+    /* the new ESP32 stored them: after its own restart it needs nothing from the STM32 */
+    static SystemConfig again;
+    static ModbusSystemConfig again_setup;
+    static IoSystemConfig again_io;
+    memset(&again, 0, sizeof(again));
+    NVSConfigManager::loadConfig(again);
+    SameSettings(again, user);
+    CHECK(again.revision == 3);
+    IoConfigManager::load(again_io);
+    ModbusConfigManager::load(again_setup);
+    CHECK(!ModbusConfigManager::lastLoadWasDefault());
+    SameSetup(again_setup, setup, true);
+    SameInputs(again_io, io, true);
+    printf("replaced ESP32 got its settings, devices, points, names and inputs back from the STM32\n");
+
+    /* --- the STM32 does not answer at first --- */
+    NewEsp32(fresh, fresh_setup, fresh_io);
+    s_mute = true;
+    Restore::syncSettings(fresh);
+    CHECK(!Restore::settingsTrusted() && fresh.revision == 0);
+    Restore::syncSetup(fresh_setup, fresh_io);
+    CHECK(!Restore::mayPushSetup());
+    s_mute = false;
+    CHECK(stm_setup_hash() == eeprom_before && stm_revision() == setup.revision);     /* nothing was sent */
+    for (int s = 0; s < 120 && !(Restore::settingsTrusted() && Restore::mayPushSetup()); s++)
+    {
+        delay(1000);
+        Restore::process();
+    }
+    CHECK(Restore::settingsTrusted() && Restore::mayPushSetup() && Restore::restartRequested());
+    SameSettings(fresh, user);
+    SameSetup(fresh_setup, setup, true);
+    CHECK(stm_setup_hash() == eeprom_before);
+    printf("silent STM32: nothing sent, everything restored when it answered\n");
+
+    /* --- the settings copy is damaged: it is never overwritten with defaults --- */
+    CHECK(stm_corrupt_backup(1));
+    const uint32_t damaged = stm_setup_hash();
+    static SystemConfig fresh2;
+    static ModbusSystemConfig fresh2_setup;
+    static IoSystemConfig fresh2_io;
+    NewEsp32(fresh2, fresh2_setup, fresh2_io);
+    Restore::syncSettings(fresh2);
+    CHECK(!Restore::settingsTrusted() && stm_setup_hash() == damaged);
+    /* the user saves new settings: that is the repair */
+    strlcpy(fresh2.board_id, "RB-NEW", sizeof(fresh2.board_id));
+    ++fresh2.revision;
+    CHECK(NVSConfigManager::saveConfig(fresh2));
+    Restore::settingsChanged();
+    CHECK(Restore::settingsTrusted());
+    static uint8_t blob[BackupBlob::NET_MAX];
+    uint16_t size = 0;
+    uint32_t stamp = 0;
+    CHECK(STM32UARTBridge::backupGet(STM32UARTBridge::BACKUP_NET, blob, sizeof(blob), size, stamp) ==
+          STM32UARTBridge::BackupResult::OK && stamp == 1);
+    static SystemConfig got;
+    NVSConfigManager::resetDefaults(got);
+    CHECK(BackupBlob::parseNet(blob, size, got) && strcmp(got.board_id, "RB-NEW") == 0);
+    printf("damaged settings copy: kept as it was, repaired by the user's save\n");
+
+    /* --- the names copy is damaged: the setup still comes back, with the keys as names --- */
+    CHECK(stm_corrupt_backup(2));
+    NewEsp32(fresh2, fresh2_setup, fresh2_io);
+    Restore::syncSettings(fresh2);
+    Restore::syncSetup(fresh2_setup, fresh2_io);
+    SameSetup(fresh2_setup, setup, false);
+    SameInputs(fresh2_io, io, false);
+    CHECK(strcmp(fresh2_setup.points[0].label, fresh2_setup.points[0].key) == 0);
+    CHECK(strcmp(fresh2_setup.devices[3].display_name, fresh2_setup.devices[3].device_key) == 0);
+    info = STM32UARTBridge::backupInfo(STM32UARTBridge::BACKUP_NAMES);
+    CHECK(info.present && info.stamp == setup.revision);               /* written again from the keys */
+    printf("damaged names copy: setup restored with key names, copy repaired\n");
+
+    /* --- an ESP32 with a newer setup sends it --- */
+    static ModbusSystemConfig newer;
+    newer = setup;
+    strlcpy(newer.points[1].label, "Edited label", sizeof(newer.points[1].label));
+    CHECK(ModbusConfigManager::save(newer));                          /* revision + 1 */
+    uint32_t before = stm_revision();
+    Restore::syncSetup(newer, io);
+    CHECK(stm_revision() == newer.revision && newer.revision == before + 1);
+    uint16_t nsize = 0;
+    static uint8_t nbuf[BackupBlob::NAMES_MAX];
+    CHECK(STM32UARTBridge::backupGet(STM32UARTBridge::BACKUP_NAMES, nbuf, sizeof(nbuf), nsize, stamp) ==
+          STM32UARTBridge::BackupResult::OK && stamp == newer.revision);
+    printf("newer ESP32 setup sent, names updated\n");
+
+    /* --- the user saved a setup while the STM32 was away: it still wins later --- */
+    static ModbusSystemConfig edited;
+    edited = newer;
+    edited.revision = newer.revision - 5;                             /* looks older than the STM32's */
+    strlcpy(edited.points[2].label, "Saved while away", sizeof(edited.points[2].label));
+    Restore::setupSaved(false);
+    Restore::syncSetup(edited, io);
+    CHECK(edited.revision == newer.revision + 1 && stm_revision() == edited.revision);
+    Restore::setupSaved(true);
+    printf("a setup saved while the STM32 was away is not lost\n");
+
+    /* --- a power cut while the backup is written --- */
+    static SystemConfig cut_cfg;
+    SetUserSettings(cut_cfg);
+    cut_cfg.revision = 9;
+    NewEsp32(fresh2, fresh2_setup, fresh2_io);
+    Restore::syncSettings(fresh2);                                    /* takes the stored copy */
+    fresh2 = cut_cfg;
+    CHECK(NVSConfigManager::saveConfig(fresh2));
+    s_frames_to_stm = 0;
+    s_cut_after = 4;                                                  /* dies after a few frames */
+    Restore::settingsChanged();
+    s_mute = false;
+    info = STM32UARTBridge::backupInfo(STM32UARTBridge::BACKUP_NET);
+    CHECK(info.answered && !info.present);                            /* no half copy is ever valid */
+    delay(31000);
+    Restore::process();                                               /* it tries again */
+    info = STM32UARTBridge::backupInfo(STM32UARTBridge::BACKUP_NET);
+    CHECK(info.present && info.stamp == 9);
+    printf("power cut during a backup: no half copy, written again later\n");
+}
+
+/* Two new boards, and a board that was working before the backup existed. */
+static void FirstUseAndUpgrade()
+{
+    s_mute = false;
+    static SystemConfig fresh;
+    static ModbusSystemConfig fresh_setup;
+    static IoSystemConfig fresh_io;
+
+    /* new ESP32, new STM32: the factory settings go to the STM32 */
+    stm_erase_eeprom();
+    stm_power_cycle();
+    CHECK(stm_revision() == 0);
+    NewEsp32(fresh, fresh_setup, fresh_io);
+    Restore::syncSettings(fresh);
+    Restore::syncSetup(fresh_setup, fresh_io);
+    CHECK(Restore::settingsTrusted() && Restore::mayPushSetup());
+    auto info = STM32UARTBridge::backupInfo(STM32UARTBridge::BACKUP_NET);
+    CHECK(info.present && info.stamp == 0);
+    CHECK(stm_revision() == fresh_setup.revision && stm_devices() == 2);
+    printf("two new boards: factory settings and setup are stored in the STM32\n");
+
+    /* a board in the field, upgraded from the old firmware: nothing is lost, the backup is made */
+    static SystemConfig user;
+    static ModbusSystemConfig setup;
+    static IoSystemConfig io;
+    SetUserSettings(user);
+    BuildSetup(setup, io);
+    ModbusConfigManager::setInputsInUse(true);
+    stm_erase_eeprom();
+    stm_power_cycle();
+    g_nvs.kv.clear();
+    LittleFS.files.clear();
+    CHECK(ModbusConfigManager::save(setup) && IoConfigManager::save(io));
+    STM32UARTBridge::setInputs(&io);
+    CHECK(STM32UARTBridge::sendModbusConfig(setup));
+    stm_store();
+    stm_erase_backups();                                       /* the old firmware knew no backups */
+    info = STM32UARTBridge::backupInfo(STM32UARTBridge::BACKUP_NAMES);
+    CHECK(info.answered && !info.present);
+    CHECK(NVSConfigManager::saveConfig(user));
+    g_nvs.kv.erase("s_rev");                                   /* the old firmware had no revision */
+
+    static SystemConfig old_cfg;
+    memset(&old_cfg, 0, sizeof(old_cfg));
+    NVSConfigManager::loadConfig(old_cfg);
+    CHECK(!NVSConfigManager::createdDefaults() || old_cfg.revision == 1);
+    CHECK(old_cfg.revision == 1);
+    SameSettings(old_cfg, user);
+    static ModbusSystemConfig old_setup;
+    static IoSystemConfig old_io;
+    IoConfigManager::load(old_io);
+    ModbusConfigManager::setInputsInUse(IoConfigManager::anyEnabled(old_io));
+    ModbusConfigManager::load(old_setup);
+    CHECK(!ModbusConfigManager::lastLoadWasDefault());
+    STM32UARTBridge::setInputs(&old_io);
+    Restore::syncSettings(old_cfg);
+    Restore::syncSetup(old_setup, old_io);
+    SameSettings(old_cfg, user);
+    SameSetup(old_setup, setup, true);
+    info = STM32UARTBridge::backupInfo(STM32UARTBridge::BACKUP_NET);
+    CHECK(info.present && info.stamp == 1);
+    info = STM32UARTBridge::backupInfo(STM32UARTBridge::BACKUP_NAMES);
+    CHECK(info.present && info.stamp == setup.revision);
+    CHECK(stm_revision() == setup.revision && stm_devices() == 15);
+    printf("board upgraded from the old firmware: its settings stay and the backup is made\n");
+
+    /* and now that one is replaced: everything comes back */
+    stm_power_cycle();
+    NewEsp32(fresh, fresh_setup, fresh_io);
+    Restore::syncSettings(fresh);
+    Restore::syncSetup(fresh_setup, fresh_io);
+    SameSettings(fresh, user);
+    SameSetup(fresh_setup, setup, true);
+    SameInputs(fresh_io, io, true);
+    printf("...and when it is replaced afterwards, everything comes back\n");
+}
+
 int main()
 {
+    Decisions();
+    Blobs();
     Migration();
     stm_boot();
     STM32UARTBridge::init();
@@ -357,5 +827,9 @@ int main()
     Inputs(cfg);
     delay(3000);
     InputsOnly(cfg);
+    delay(3000);
+    Replacement();
+    delay(3000);
+    FirstUseAndUpgrade();
     return 0;
 }

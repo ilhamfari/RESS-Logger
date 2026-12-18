@@ -4,9 +4,11 @@
 #include <esp_system.h>
 
 #include "config.h"
+#include "ec200.h"
 #include "mqtt_client.h"
 #include "ntp_time.h"
 #include "ota_manager.h"
+#include "restore.h"
 #include "stm32_uart.h"
 
 namespace {
@@ -44,6 +46,16 @@ void printReport() {
         Serial.println("  Wi-Fi        : NOT CONNECTED");
     }
     Serial.printf("  setup Wi-Fi  : %u client(s)\r\n", (unsigned)WiFi.softAPgetStationNum());
+    {
+        const EC200::Info &lte = EC200::info();
+        if (EC200::state() == EC200::State::READY)
+            Serial.printf("  4G module    : %s, %s %s, %d of 4 bars (link mode %u)\r\n",
+                          EC200::registered() ? "registered" : "not registered", lte.op, lte.tech, lte.bars,
+                          (unsigned)s_cfg->link_mode);
+        else
+            Serial.printf("  4G module    : %s (link mode %u)\r\n", EC200::stateName(EC200::state()),
+                          (unsigned)s_cfg->link_mode);
+    }
     Serial.printf("  time (NTP)   : %s\r\n",
                   NTPTimeManager::isTimeSynchronized() ? "synced" : "NOT SYNCED");
     Serial.printf("  MQTT         : %s\r\n", MQTTManager::isConnected() ? "connected" : "DISCONNECTED");
@@ -70,7 +82,7 @@ void printReport() {
 }
 
 void readConsole() {
-    static char line[16];
+    static char line[96];
     static size_t length = 0;
     while (Serial.available()) {
         const char c = static_cast<char>(Serial.read());
@@ -83,8 +95,10 @@ void readConsole() {
         length = 0;
         if (strcasecmp(line, "ERR") == 0 || strcasecmp(line, "STATUS") == 0) {
             printReport();
+        } else if (strncasecmp(line, "LTE", 3) == 0 && (line[3] == '\0' || line[3] == ' ')) {
+            EC200::console(line + 3);
         } else {
-            Serial.println("Commands: ERR (gateway status)");
+            Serial.println("Commands: ERR (gateway status), LTE (4G module, see LTE HELP)");
         }
     }
 }
@@ -129,13 +143,20 @@ void GatewayStatus::tick() {
     if (s_cfg == nullptr || (s_last != 0 && now - s_last < HEARTBEAT_MS)) return;
     s_last = now | 1U;
 
+    /* The STM32 takes the interval and the time zone from here. A new ESP32 that
+     * has not yet read its settings back from the STM32 must not give it its
+     * defaults: interval 0 and no time zone mean "no change" there. */
+    const bool trusted = Restore::settingsTrusted();
     char payload[128];
-    snprintf(payload, sizeof(payload), "STAT,ESP,%lu,%s,%u,%d,%u,%u,%u,%lu,%ld,%u,%s,%d",
+    int n = snprintf(payload, sizeof(payload), "STAT,ESP,%lu,%s,%u,%d,%u,%u,%u,%lu,%ld,%u,%s",
              (unsigned long)(now / 1000UL), resetReasonText(), wifiUp() ? 1U : 0U,
              wifiUp() ? (int)WiFi.RSSI() : 0, MQTTManager::isConnected() ? 1U : 0U,
              (unsigned)WiFi.softAPgetStationNum(), OTAManager::isBusy() ? 1U : 0U,
              (unsigned long)ESP.getFreeHeap(), publishAge(),
-             (unsigned)s_cfg->send_interval_min, FIRMWARE_VERSION, (int)s_cfg->tz_minutes);
+             trusted ? (unsigned)s_cfg->send_interval_min : 0U, FIRMWARE_VERSION);
+    if (trusted && n > 0 && (size_t)n < sizeof(payload)) {
+        snprintf(payload + n, sizeof(payload) - (size_t)n, ",%d", (int)s_cfg->tz_minutes);
+    }
     STM32UARTBridge::sendStatus(payload);
 }
 

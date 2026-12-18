@@ -1,6 +1,7 @@
 #include "stm32_uart.h"
 #include "inv_control.h"
 #include "config.h"
+#include "backup_blob.h"
 
 static TelemetrySnapshot s_current_snap;
 static TelemetrySnapshot s_latest_snap;
@@ -36,6 +37,26 @@ static bool s_in_live = false;       /* between DATA,LIVE and DATA,LIVEEND */
 static char s_rx_buf[512];
 static size_t s_rx_len = 0;
 static bool s_in_frame = false;
+
+/* Answers to the backup and read-back requests (see the end of this file). */
+static uint32_t s_reply_seq = 0;      // counts every ACK/ERR/BKI/BKD, to wake a waiter
+static struct { bool ok; char what[8]; uint8_t id; uint32_t arg; } s_bk;
+static struct { uint8_t id; uint16_t length; uint32_t crc; uint32_t stamp; uint32_t counter; } s_bki;
+static struct { uint8_t id; uint16_t offset; uint16_t size; uint8_t data[96]; uint32_t counter; } s_bkd;
+static struct { uint32_t revision; uint16_t points; uint32_t counter; } s_cfg_info;
+static struct {
+    bool active;
+    bool bad;                         // a frame did not fit: read the slot again
+    ModbusSystemConfig *cfg;
+    IoSystemConfig *io;
+    uint8_t slot;                     // the slot being read
+    uint8_t points_seen;
+    uint8_t end_slot, end_count;
+    uint32_t end_counter, io_end_counter;
+    uint8_t io_seen;                  // bit per channel
+} s_rd;
+static bool s_names_ok = true;
+static uint32_t s_names_block_until = 0;   // an STM32 without backup support: ask again later
 
 uint8_t STM32UARTBridge::calcChecksum(const char *payload) {
     uint8_t xor_sum = 0;
@@ -89,6 +110,36 @@ static void hexDecode(const char *hex, char *out, size_t outSize) {
         hex += 2;
     }
     out[pos] = 0;
+}
+
+static int hexBytes(const char *hex, uint8_t *out, size_t capacity) {
+    size_t n = 0;
+    while (hex[0] != 0 && hex[1] != 0) {
+        if (n >= capacity) return -1;
+        const char pair[3] = {hex[0], hex[1], 0};
+        char *end = nullptr;
+        const unsigned long v = strtoul(pair, &end, 16);
+        if (*end != 0) return -1;
+        out[n++] = static_cast<uint8_t>(v);
+        hex += 2;
+    }
+    return hex[0] == 0 ? static_cast<int>(n) : -1;      // a single digit left is an error
+}
+
+static void bytesHex(const uint8_t *data, size_t n, char *out) {
+    static const char digits[] = "0123456789ABCDEF";
+    for (size_t i = 0; i < n; ++i) {
+        out[2 * i] = digits[data[i] >> 4];
+        out[2 * i + 1] = digits[data[i] & 0x0F];
+    }
+    out[2 * n] = 0;
+}
+
+static float bitsToFloat(const char *hex) {
+    const uint32_t u = strtoul(hex, nullptr, 16);
+    float f;
+    memcpy(&f, &u, sizeof(f));
+    return f;
 }
 
 void STM32UARTBridge::init() {
@@ -163,8 +214,9 @@ bool STM32UARTBridge::sendModbusConfig(const ModbusSystemConfig &config) {
 
     for (uint8_t slot = 0; slot < MODBUS_DEVICE_SLOTS; ++slot) {
         const ModbusDeviceConfig &d = config.devices[slot];
-        /* A disabled slot needs no points on the STM32. */
-        const uint8_t count = d.enabled ? d.point_count : 0;
+        /* A disabled device keeps its points on the STM32 too: they are not read,
+         * but a new ESP32 gets them back from there. */
+        const uint8_t count = d.point_count;
         snprintf(payload, sizeof(payload), "CMD,CFGDEV,%lu,%u,%u,%s,%u,%lu,%u,%lu,%lu,%u,%u",
                  (unsigned long)config.revision, (unsigned)slot, d.enabled ? 1U : 0U,
                  d.device_key, (unsigned)d.slave_id, (unsigned long)d.baud_rate,
@@ -198,7 +250,9 @@ bool STM32UARTBridge::sendModbusConfig(const ModbusSystemConfig &config) {
         if (!sendConfigFrameAndWait(payload, "CFGIO")) return false;
     }
     snprintf(payload, sizeof(payload), "CMD,CFGEND,%lu", (unsigned long)config.revision);
-    return sendConfigFrameAndWait(payload, "CFG");
+    if (!sendConfigFrameAndWait(payload, "CFG")) return false;
+    (void)STM32UARTBridge::pushNames(config);   // the setup is in; names are a copy for later
+    return true;
 }
 
 void STM32UARTBridge::setInputs(const IoSystemConfig *inputs) {
@@ -415,7 +469,9 @@ void STM32UARTBridge::handleLine(char *line) {
     /* Live-view lines repeat every few seconds: keep them off the console. */
     if (strncmp(line, "DATA,BEGIN", 10) == 0) s_in_live = false;
     if (!s_in_live && strncmp(line, "DATA,LIVE", 9) != 0 && strncmp(line, "ACK,STAT", 8) != 0 &&
-        strncmp(line, "DATA,VAL", 8) != 0 && strncmp(line, "ACK,CFGPT", 9) != 0) {
+        strncmp(line, "DATA,VAL", 8) != 0 && strncmp(line, "ACK,CFGPT", 9) != 0 &&
+        strncmp(line, "BKD,", 4) != 0 && strncmp(line, "CFGR,PT", 7) != 0 &&
+        strncmp(line, "ACK,BKDAT", 9) != 0) {
         Serial.printf("[STM32-RX] %s\r\n", line);
     }
 
@@ -565,6 +621,35 @@ void STM32UARTBridge::handleLine(char *line) {
         s_stm_waiting = atoi(tokens[3]) != 0;
         s_stm_resets = strtoul(tokens[4], nullptr, 10);
         s_stm_status_ms = millis() | 1U;
+    } else if (strcmp(tokens[0], "BKI") == 0 && count >= 5) {
+        // BKI,<id>,<length>,<crc>,<stamp>   (length 0: no valid copy)
+        s_bki.id = static_cast<uint8_t>(atoi(tokens[1]));
+        s_bki.length = static_cast<uint16_t>(atoi(tokens[2]));
+        s_bki.crc = strtoul(tokens[3], nullptr, 16);
+        s_bki.stamp = strtoul(tokens[4], nullptr, 10);
+        ++s_bki.counter;
+        ++s_reply_seq;
+    } else if (strcmp(tokens[0], "BKD") == 0 && count >= 4) {
+        // BKD,<id>,<offset>,<hex>
+        const int n = hexBytes(tokens[3], s_bkd.data, sizeof(s_bkd.data));
+        if (n > 0) {
+            s_bkd.id = static_cast<uint8_t>(atoi(tokens[1]));
+            s_bkd.offset = static_cast<uint16_t>(atoi(tokens[2]));
+            s_bkd.size = static_cast<uint16_t>(n);
+            ++s_bkd.counter;
+            ++s_reply_seq;
+        }
+    } else if ((strcmp(tokens[0], "ACK") == 0 || strcmp(tokens[0], "ERR") == 0) && count >= 3 &&
+               (strcmp(tokens[1], "BKPUT") == 0 || strcmp(tokens[1], "BKDAT") == 0 ||
+                strcmp(tokens[1], "BKEND") == 0 || strcmp(tokens[1], "BKRD") == 0)) {
+        // ACK|ERR,<what>,<id>[,<offset>]
+        s_bk.ok = strcmp(tokens[0], "ACK") == 0;
+        strlcpy(s_bk.what, tokens[1], sizeof(s_bk.what));
+        s_bk.id = static_cast<uint8_t>(atoi(tokens[2]));
+        s_bk.arg = count >= 4 ? strtoul(tokens[3], nullptr, 10) : 0;
+        ++s_reply_seq;
+    } else if (strcmp(tokens[0], "CFGR") == 0) {
+        handleSetupLine(tokens, count);
     } else if (strcmp(tokens[0], "ACK") == 0 && strcmp(tokens[1], "TIME") == 0) {
         s_time_acked = true;
         Serial.println("[STM32-RX] Time synchronization confirmed by STM32 ($ACK,TIME)");
@@ -621,5 +706,312 @@ void STM32UARTBridge::process() {
         } else {
             s_in_frame = false; // Overflow
         }
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Backup copies of the settings, and reading the setup back                  */
+/*                                                                            */
+/* Written for a new ESP32: the STM32 EEPROM holds the setup and a backup of  */
+/* the rest. Every request waits for its answer (stop and wait), so a lost    */
+/* frame costs one retry and never a half-written copy.                       */
+/* ------------------------------------------------------------------------- */
+
+static void (*s_keep_alive)() = nullptr;
+
+void STM32UARTBridge::setKeepAlive(void (*callback)()) { s_keep_alive = callback; }
+
+/* Waits until 'counter' differs from 'before'. False on timeout. */
+static bool waitFor(const uint32_t &counter, uint32_t before, uint32_t timeout_ms) {
+    const uint32_t started = millis();
+    for (;;) {
+        if (s_keep_alive != nullptr) s_keep_alive();
+        STM32UARTBridge::process();
+        if (counter != before) return true;
+        if (millis() - started >= timeout_ms) return false;
+        delay(1);
+    }
+}
+
+/* One backup command and its ACK. Only a missing answer is tried again. */
+static bool backupExchange(const char *payload, const char *what, uint8_t id, bool check_offset,
+                           uint32_t offset, uint32_t timeout_ms) {
+    for (uint8_t attempt = 0; attempt < 3; ++attempt) {
+        STM32UARTBridge::process();
+        const uint32_t before = s_reply_seq;
+        if (!sendFrame(payload, false)) return false;
+        if (!waitFor(s_reply_seq, before, timeout_ms)) continue;
+        if (strcmp(s_bk.what, what) != 0 || s_bk.id != id) continue;       // some other answer
+        if (check_offset && s_bk.arg != offset) continue;
+        return s_bk.ok;
+    }
+    return false;
+}
+
+STM32UARTBridge::BackupInfo STM32UARTBridge::backupInfo(uint8_t id) {
+    BackupInfo info = {false, false, 0, 0, 0};
+    char payload[32];
+    snprintf(payload, sizeof(payload), "CMD,BKINFO,%u", static_cast<unsigned>(id));
+    for (uint8_t attempt = 0; attempt < 2; ++attempt) {
+        process();
+        const uint32_t before = s_bki.counter;
+        if (!sendFrame(payload, false)) return info;
+        if (waitFor(s_bki.counter, before, 1500) && s_bki.id == id) {
+            info.answered = true;
+            info.length = s_bki.length;
+            info.present = s_bki.length > 0;
+            info.crc = s_bki.crc;
+            info.stamp = s_bki.stamp;
+            return info;
+        }
+    }
+    return info;
+}
+
+bool STM32UARTBridge::backupPut(uint8_t id, const uint8_t *data, uint16_t size, uint32_t stamp) {
+    if (size == 0) return false;
+    const uint32_t crc = BackupBlob::checksum(data, size);
+    char payload[2 * 96 + 48];
+    snprintf(payload, sizeof(payload), "CMD,BKPUT,%u,%u,%08lX,%lu", static_cast<unsigned>(id),
+             static_cast<unsigned>(size), static_cast<unsigned long>(crc), static_cast<unsigned long>(stamp));
+    if (!backupExchange(payload, "BKPUT", id, false, 0, 1500)) return false;
+
+    for (uint16_t offset = 0; offset < size;) {
+        const uint16_t n = static_cast<uint16_t>(size - offset < sizeof(s_bkd.data) ? size - offset : sizeof(s_bkd.data));
+        int pos = snprintf(payload, sizeof(payload), "CMD,BKDAT,%u,%u,", static_cast<unsigned>(id),
+                           static_cast<unsigned>(offset));
+        bytesHex(data + offset, n, payload + pos);
+        if (!backupExchange(payload, "BKDAT", id, true, offset, 1500)) return false;
+        offset = static_cast<uint16_t>(offset + n);
+        feedLoopWDT();
+    }
+    snprintf(payload, sizeof(payload), "CMD,BKEND,%u", static_cast<unsigned>(id));
+    if (backupExchange(payload, "BKEND", id, false, 0, 4000)) return true;
+    /* The answer may have been lost, with the copy complete: look. */
+    const BackupInfo info = backupInfo(id);
+    return info.present && info.crc == crc && info.stamp == stamp && info.length == size;
+}
+
+STM32UARTBridge::BackupResult STM32UARTBridge::backupGet(uint8_t id, uint8_t *buffer, uint16_t capacity,
+                                                         uint16_t &size, uint32_t &stamp) {
+    const BackupInfo info = backupInfo(id);
+    if (!info.answered) return BackupResult::NO_ANSWER;
+    if (!info.present) return BackupResult::EMPTY;
+    if (info.length > capacity) return BackupResult::DAMAGED;
+
+    char payload[48];
+    for (uint16_t offset = 0; offset < info.length;) {
+        bool got = false;
+        for (uint8_t attempt = 0; attempt < 3 && !got; ++attempt) {
+            snprintf(payload, sizeof(payload), "CMD,BKRD,%u,%u", static_cast<unsigned>(id),
+                     static_cast<unsigned>(offset));
+            process();
+            const uint32_t before = s_reply_seq, before_data = s_bkd.counter;
+            if (!sendFrame(payload, false)) return BackupResult::NO_ANSWER;
+            if (!waitFor(s_reply_seq, before, 1500)) continue;
+            if (s_bkd.counter != before_data && s_bkd.id == id && s_bkd.offset == offset) {
+                if (offset + s_bkd.size > info.length) return BackupResult::DAMAGED;
+                memcpy(buffer + offset, s_bkd.data, s_bkd.size);
+                offset = static_cast<uint16_t>(offset + s_bkd.size);
+                got = true;
+            } else if (strcmp(s_bk.what, "BKRD") == 0 && !s_bk.ok) {
+                return BackupResult::DAMAGED;      // the STM32 refused: the copy is gone
+            }
+        }
+        if (!got) return BackupResult::NO_ANSWER;
+    }
+    if (BackupBlob::checksum(buffer, info.length) != info.crc) return BackupResult::DAMAGED;
+    size = info.length;
+    stamp = info.stamp;
+    return BackupResult::OK;
+}
+
+bool STM32UARTBridge::pushNames(const ModbusSystemConfig &config) {
+    if (s_names_block_until != 0 && static_cast<int32_t>(millis() - s_names_block_until) < 0) return false;
+    static uint8_t *s_names_buffer = nullptr;      // 10 KB, taken once, from PSRAM if there is any
+    if (s_names_buffer == nullptr) {
+#ifdef ARDUINO_ARCH_ESP32
+        s_names_buffer = static_cast<uint8_t *>(ps_malloc(BackupBlob::NAMES_MAX));
+#endif
+        if (s_names_buffer == nullptr) s_names_buffer = static_cast<uint8_t *>(malloc(BackupBlob::NAMES_MAX));
+        if (s_names_buffer == nullptr) { s_names_ok = false; return false; }
+    }
+    static IoSystemConfig defaults;
+    const IoSystemConfig *io = s_inputs;
+    if (io == nullptr) {
+        IoConfigManager::resetDefaults(defaults);
+        io = &defaults;
+    }
+    const size_t n = BackupBlob::buildNames(config, *io, s_names_buffer, BackupBlob::NAMES_MAX);
+    if (n == 0) {
+        Serial.println("[BACKUP] The names do not fit in the STM32 backup");
+        s_names_ok = false;
+        return false;
+    }
+    const BackupInfo info = backupInfo(BACKUP_NAMES);
+    if (!info.answered) {                      // an STM32 without backup support, or busy
+        s_names_block_until = (millis() + 60000UL) | 1U;
+        s_names_ok = false;
+        return false;
+    }
+    s_names_block_until = 0;
+    if (info.present && info.length == n && info.crc == BackupBlob::checksum(s_names_buffer, n) &&
+        info.stamp == config.revision) {
+        s_names_ok = true;
+        return true;
+    }
+    s_names_ok = backupPut(BACKUP_NAMES, s_names_buffer, static_cast<uint16_t>(n), config.revision);
+    Serial.printf("[BACKUP] Names (%u bytes) %s\r\n", static_cast<unsigned>(n),
+                  s_names_ok ? "stored in the STM32" : "NOT stored in the STM32");
+    return s_names_ok;
+}
+
+bool STM32UARTBridge::namesStored() { return s_names_ok; }
+
+bool STM32UARTBridge::setupRevision(uint32_t &revision) {
+    for (uint8_t attempt = 0; attempt < 2; ++attempt) {
+        process();
+        const uint32_t before = s_cfg_info.counter;
+        if (!sendFrame("CMD,CFGINFO", false)) return false;
+        if (waitFor(s_cfg_info.counter, before, 1500)) {
+            revision = s_cfg_info.revision;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool STM32UARTBridge::readSetup(ModbusSystemConfig &cfg, IoSystemConfig &io, uint32_t &revision) {
+    uint32_t stm_revision = 0;
+    if (!setupRevision(stm_revision) || stm_revision == 0) return false;
+
+    memset(&cfg, 0, sizeof(cfg));
+    IoConfigManager::resetDefaults(io);          // keeps default labels for inputs that are off
+    cfg.revision = stm_revision;
+    memset(&s_rd, 0, sizeof(s_rd));
+    s_rd.cfg = &cfg;
+    s_rd.io = &io;
+    s_rd.active = true;
+
+    char payload[32];
+    bool ok = true;
+    for (uint8_t slot = 0; ok && slot < MODBUS_DEVICE_SLOTS; ++slot) {
+        ok = false;
+        for (uint8_t attempt = 0; attempt < 3 && !ok; ++attempt) {
+            s_rd.bad = false;
+            s_rd.points_seen = 0;
+            s_rd.slot = 0xFF;
+            process();
+            const uint32_t before = s_rd.end_counter;
+            snprintf(payload, sizeof(payload), "CMD,CFGGET,%u", static_cast<unsigned>(slot));
+            if (!sendFrame(payload, false) || !waitFor(s_rd.end_counter, before, 2500)) continue;
+            ok = !s_rd.bad && s_rd.end_slot == slot && s_rd.end_count == cfg.devices[slot].point_count &&
+                 s_rd.points_seen == s_rd.end_count;
+        }
+        feedLoopWDT();
+    }
+    bool io_ok = false;
+    for (uint8_t attempt = 0; ok && !io_ok && attempt < 3; ++attempt) {
+        s_rd.bad = false;
+        s_rd.io_seen = 0;
+        process();
+        const uint32_t before = s_rd.io_end_counter;
+        if (!sendFrame("CMD,IOGET", false) || !waitFor(s_rd.io_end_counter, before, 2500)) continue;
+        io_ok = !s_rd.bad && s_rd.io_seen == (1U << IO_COUNT) - 1U;
+    }
+    ok = ok && io_ok;
+    s_rd.active = false;
+    if (!ok) return false;
+    revision = stm_revision;
+    return true;
+}
+
+/* CFGR,INFO,<rev>,<points> | DEV | PT | END | IO | IOEND, as the STM32 sends them. */
+void STM32UARTBridge::handleSetupLine(char *a[], size_t n) {
+    if (strcmp(a[1], "INFO") == 0 && n >= 4) {
+        s_cfg_info.revision = strtoul(a[2], nullptr, 10);
+        s_cfg_info.points = static_cast<uint16_t>(atoi(a[3]));
+        ++s_cfg_info.counter;
+        return;
+    }
+    if (!s_rd.active || n < 3 || strtoul(a[2], nullptr, 10) != s_rd.cfg->revision) {
+        if (s_rd.active) s_rd.bad = true;         // the setup changed while we read it
+        return;
+    }
+    ModbusSystemConfig &cfg = *s_rd.cfg;
+    if (strcmp(a[1], "DEV") == 0 && n >= 13) {
+        const unsigned slot = strtoul(a[3], nullptr, 10);
+        const unsigned count = strtoul(a[11], nullptr, 10);
+        unsigned first = 0;
+        for (unsigned i = 0; slot < MODBUS_DEVICE_SLOTS && i < slot; ++i) first += cfg.devices[i].point_count;
+        if (slot >= MODBUS_DEVICE_SLOTS || count > MODBUS_MAX_POINTS || first + count > MODBUS_TOTAL_POINTS) {
+            s_rd.bad = true;
+            return;
+        }
+        ModbusDeviceConfig &d = cfg.devices[slot];
+        memset(&d, 0, sizeof(d));
+        d.enabled = atoi(a[4]) != 0;
+        strlcpy(d.device_key, a[5], sizeof(d.device_key));
+        d.slave_id = static_cast<uint8_t>(atoi(a[6]));
+        d.baud_rate = strtoul(a[7], nullptr, 10);
+        d.serial_format = static_cast<uint8_t>(atoi(a[8]));
+        d.poll_interval_ms = strtoul(a[9], nullptr, 10);
+        d.offline_retry_ms = strtoul(a[10], nullptr, 10);
+        d.point_count = static_cast<uint8_t>(count);
+        d.channel = static_cast<uint8_t>(atoi(a[12]));
+        d.first_point = static_cast<uint16_t>(first);
+        s_rd.slot = static_cast<uint8_t>(slot);
+        s_rd.points_seen = 0;
+    } else if (strcmp(a[1], "PT") == 0 && n >= 21) {
+        const unsigned slot = strtoul(a[3], nullptr, 10);
+        const unsigned index = strtoul(a[4], nullptr, 10);
+        if (slot != s_rd.slot || slot >= MODBUS_DEVICE_SLOTS || index >= cfg.devices[slot].point_count) {
+            s_rd.bad = true;
+            return;
+        }
+        ModbusPointConfig &p = cfg.points[cfg.devices[slot].first_point + index];
+        memset(&p, 0, sizeof(p));
+        p.enabled = atoi(a[5]) != 0;
+        p.publish = atoi(a[6]) != 0;
+        strlcpy(p.key, a[7], sizeof(p.key));
+        p.function_code = static_cast<uint8_t>(atoi(a[8]));
+        p.address = static_cast<uint16_t>(atoi(a[9]));
+        p.register_count = static_cast<uint8_t>(atoi(a[10]));
+        p.data_type = static_cast<ModbusDataType>(atoi(a[11]));
+        p.scale = bitsToFloat(a[12]);
+        p.offset = bitsToFloat(a[13]);
+        p.decimals = static_cast<uint8_t>(atoi(a[14]));
+        p.transform = static_cast<ModbusTransform>(atoi(a[15]));
+        p.auxiliary_address = static_cast<uint16_t>(atoi(a[16]));
+        p.transform_parameter = static_cast<int8_t>(atoi(a[17]));
+        p.source_a = static_cast<int8_t>(atoi(a[18]));
+        p.source_b = static_cast<int8_t>(atoi(a[19]));
+        p.source_c = static_cast<int8_t>(atoi(a[20]));
+        ++s_rd.points_seen;
+    } else if (strcmp(a[1], "END") == 0 && n >= 5) {
+        s_rd.end_slot = static_cast<uint8_t>(atoi(a[3]));
+        s_rd.end_count = static_cast<uint8_t>(atoi(a[4]));
+        ++s_rd.end_counter;
+    } else if (strcmp(a[1], "IO") == 0 && n >= 11) {
+        const unsigned ch = strtoul(a[3], nullptr, 10);
+        if (ch >= IO_COUNT) {
+            s_rd.bad = true;
+            return;
+        }
+        IoChannelConfig &c = s_rd.io->channel[ch];
+        c.mode = static_cast<uint8_t>(atoi(a[4]));
+        if (c.mode == IO_MODE_OFF) {              // the ESP32 never sent it: keep the factory values
+            s_rd.io_seen |= static_cast<uint8_t>(1U << ch);
+            return;
+        }
+        c.invert = static_cast<uint8_t>(atoi(a[5]));
+        c.decimals = static_cast<uint8_t>(atoi(a[6]));
+        if (a[7][0] != 0) strlcpy(c.key, a[7], sizeof(c.key));    // an input that is off has no key
+        c.low = bitsToFloat(a[8]);
+        c.high = bitsToFloat(a[9]);
+        c.param = bitsToFloat(a[10]);
+        s_rd.io_seen |= static_cast<uint8_t>(1U << ch);
+    } else if (strcmp(a[1], "IOEND") == 0) {
+        ++s_rd.io_end_counter;
     }
 }

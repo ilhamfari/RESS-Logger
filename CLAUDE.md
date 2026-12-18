@@ -5,7 +5,7 @@ STM32F407 data logger and ESP32-S3 gateway on custom hardware "HW v2". Project f
 Before any work, read:
 
 1. `RESS LOGGER/docs/HANDOVER.md`: state, rules, files, build commands, plan.
-2. `RESS LOGGER/docs/PRD.md`: requirements, phases, what is checked and not checked on the board.
+2. `RESS LOGGER/docs/PR D.md`: requirements, phases, what is checked and not checked on the board.
 
 ## Always
 

@@ -208,3 +208,58 @@ unsigned stm_record(uint32_t seq)
     FlashQueue_Done(FQ_MQTT, seq);
     return values;
 }
+
+/* ---- a new ESP32 next to an STM32 that kept its EEPROM ---- */
+
+/* The STM32 loses its RAM and starts again from the EEPROM. */
+void stm_power_cycle(void)
+{
+    s_device_count = 0;
+    CM_Init();
+    Settings_Init();
+    RESS_IO_Init(&hi2c1);
+    (void)Settings_LoadIo();
+    CM_AllowNoDevices(RESS_IO_AnyEnabled());
+    (void)Settings_LoadConfig();
+}
+
+/* Flips one bit inside a stored backup (id 1 or 2): a worn or damaged EEPROM. */
+int stm_corrupt_backup(unsigned id)
+{
+    for (unsigned addr = 0; addr + 64 < sizeof(s_eeprom_data); addr += 64)
+    {
+        if (memcmp(&s_eeprom_data[addr], "RBKP", 4) == 0 && s_eeprom_data[addr + 14] == id)
+        {
+            s_eeprom_data[addr + 64 + 3] ^= 0x01;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Wipe the EEPROM: a new STM32. */
+void stm_erase_eeprom(void) { memset(s_eeprom_data, 0xFF, sizeof(s_eeprom_data)); }
+
+/* A hash of the stored setup area, to prove it was not touched. */
+uint32_t stm_setup_hash(void)
+{
+    uint32_t h = 2166136261u;
+    for (unsigned i = 0; i < 0x7E00; i++) h = (h ^ s_eeprom_data[i]) * 16777619u;
+    return h;
+}
+
+/* What ress_app does after a new setup arrived: store it in the EEPROM. */
+void stm_store(void)
+{
+    CHECK(Settings_SaveIo());
+    CHECK(Settings_SaveConfig());
+}
+
+/* An STM32 from before the backup existed: setup and settings, but no backup headers. */
+void stm_erase_backups(void)
+{
+    for (unsigned addr = 0; addr + 64 < sizeof(s_eeprom_data); addr += 64)
+    {
+        if (memcmp(&s_eeprom_data[addr], "RBKP", 4) == 0) memset(&s_eeprom_data[addr], 0xFF, 64);
+    }
+}

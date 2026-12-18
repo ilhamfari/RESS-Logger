@@ -7,6 +7,7 @@
 #include "ress_sensors.h"
 #include "ress_config.h"
 #include "ress_util.h"
+#include <stddef.h>
 #include <string.h>
 
 #define ADDR_INTERVAL   0x0000U
@@ -26,8 +27,17 @@
 #define DEVICES_SIZE    ((uint32_t)CM_MAX_DEVICES * sizeof(CM_DeviceConfig_t))
 #define ADDR_POINTS     (ADDR_DEVICES + DEVICES_SIZE)   /* only the used points */
 
+/* The ESP32's backup copies sit just below the input setup:
+ * [Modbus setup] ... [net header + data] [names header + data] [IO] [counters] */
+#define MAGIC_BACKUP    0x504B4252UL /* "RBKP" */
+#define BK_HEADER       64U          /* one EEPROM page per header */
+#define BK_MAX_NET      2048U
+#define BK_MAX_NAMES    10240U
+#define ADDR_BK_NAMES   (ADDR_IO - BK_HEADER - BK_MAX_NAMES)
+#define ADDR_BK_NET     (ADDR_BK_NAMES - BK_HEADER - BK_MAX_NET)
+
 _Static_assert(ADDR_DEVICES + CM_MAX_DEVICES * sizeof(CM_DeviceConfig_t) +
-               CM_MAX_POINTS * sizeof(CM_PointConfig_t) <= ADDR_IO,
+               CM_MAX_POINTS * sizeof(CM_PointConfig_t) <= ADDR_BK_NET,
                "Modbus setup does not fit in the EEPROM");
 
 typedef struct
@@ -318,4 +328,151 @@ bool Settings_SaveCounters(const uint32_t *pulses, uint8_t count)
     }
     s_counter_serial = r.serial;
     return true;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Backup copies of the ESP32's settings                                      */
+/* ------------------------------------------------------------------------- */
+
+typedef struct
+{
+    uint32_t magic;
+    uint32_t stamp;
+    uint32_t crc;       /* of the data */
+    uint16_t len;
+    uint16_t id;
+    uint32_t check;     /* of the fields above */
+} BackupHeader_t;
+
+_Static_assert(sizeof(BackupHeader_t) <= BK_HEADER, "backup header too large");
+
+static struct
+{
+    bool open;
+    uint8_t id;
+    uint16_t len;
+    uint16_t next;      /* next expected offset: a lost frame is noticed */
+    uint32_t crc;
+    uint32_t stamp;
+} s_bk;
+
+static bool BackupArea(uint8_t id, uint16_t *addr, uint16_t *cap)
+{
+    if (id == BACKUP_NET) { *addr = (uint16_t)ADDR_BK_NET; *cap = (uint16_t)BK_MAX_NET; return true; }
+    if (id == BACKUP_NAMES) { *addr = (uint16_t)ADDR_BK_NAMES; *cap = (uint16_t)BK_MAX_NAMES; return true; }
+    return false;
+}
+
+static uint32_t BackupCheck(const BackupHeader_t *h)
+{
+    return Hash(2166136261UL, (const uint8_t *)h, offsetof(BackupHeader_t, check));
+}
+
+bool Backup_Info(uint8_t id, uint16_t *len, uint32_t *crc, uint32_t *stamp)
+{
+    uint16_t addr, cap;
+    BackupHeader_t h;
+    if (!BackupArea(id, &addr, &cap) || !Read(addr, &h, sizeof(h))) return false;
+    if (h.magic != MAGIC_BACKUP || h.id != id || h.len == 0U || h.len > cap || h.check != BackupCheck(&h))
+    {
+        return false;
+    }
+    if (len != NULL) *len = h.len;
+    if (crc != NULL) *crc = h.crc;
+    if (stamp != NULL) *stamp = h.stamp;
+    return true;
+}
+
+bool Backup_Begin(uint8_t id, uint16_t len, uint32_t crc, uint32_t stamp)
+{
+    uint16_t addr, cap;
+    s_bk.open = false;
+    if (!BackupArea(id, &addr, &cap) || len == 0U || len > cap) return false;
+
+    BackupHeader_t none;
+    memset(&none, 0, sizeof(none));              /* the old copy is gone from here on */
+    if (!Update(addr, &none, sizeof(none)))
+    {
+        Health_Report(HC_EEPROM, 3U, "backup write failed (check WP jumper J10)");
+        return false;
+    }
+    s_bk.open = true;
+    s_bk.id = id;
+    s_bk.len = len;
+    s_bk.next = 0U;
+    s_bk.crc = crc;
+    s_bk.stamp = stamp;
+    return true;
+}
+
+bool Backup_Write(uint8_t id, uint16_t offset, const uint8_t *data, uint16_t n)
+{
+    uint16_t addr, cap;
+    if (s_bk.open && id == s_bk.id && n != 0U && offset < s_bk.next &&
+        (uint32_t)offset + n == s_bk.next)
+    {
+        return true;    /* the last chunk again: its ACK was lost on the way */
+    }
+    if (!s_bk.open || id != s_bk.id || offset != s_bk.next || n == 0U ||
+        (uint32_t)offset + n > s_bk.len || !BackupArea(id, &addr, &cap))
+    {
+        return false;
+    }
+    if (!Update((uint16_t)(addr + BK_HEADER + offset), data, n))
+    {
+        s_bk.open = false;
+        Health_Report(HC_EEPROM, 3U, "backup write failed (check WP jumper J10)");
+        return false;
+    }
+    s_bk.next = (uint16_t)(offset + n);
+    return true;
+}
+
+bool Backup_End(uint8_t id)
+{
+    uint16_t addr, cap;
+    if (!s_bk.open || id != s_bk.id || s_bk.next != s_bk.len || !BackupArea(id, &addr, &cap))
+    {
+        s_bk.open = false;
+        return false;
+    }
+    s_bk.open = false;
+
+    /* Read it back: what the EEPROM holds must match what the ESP32 sent. */
+    uint8_t part[CHUNK];
+    uint32_t crc = 2166136261UL;
+    for (uint16_t off = 0U; off < s_bk.len; off = (uint16_t)(off + CHUNK))
+    {
+        uint16_t rest = (uint16_t)(s_bk.len - off);
+        uint16_t n = rest < CHUNK ? rest : (uint16_t)CHUNK;
+        if (!Read((uint16_t)(addr + BK_HEADER + off), part, n)) return false;
+        crc = Hash(crc, part, n);
+    }
+    if (crc != s_bk.crc) return false;
+
+    BackupHeader_t h;
+    memset(&h, 0, sizeof(h));
+    h.magic = MAGIC_BACKUP;
+    h.stamp = s_bk.stamp;
+    h.crc = s_bk.crc;
+    h.len = s_bk.len;
+    h.id = id;
+    h.check = BackupCheck(&h);
+    if (!Update(addr, &h, sizeof(h)))
+    {
+        Health_Report(HC_EEPROM, 3U, "backup write failed (check WP jumper J10)");
+        return false;
+    }
+    return true;
+}
+
+bool Backup_Read(uint8_t id, uint16_t offset, uint8_t *data, uint16_t n)
+{
+    uint16_t addr, cap, len;
+    if (!Backup_Info(id, &len, NULL, NULL) || !BackupArea(id, &addr, &cap) ||
+        n == 0U || (uint32_t)offset + n > len)
+    {
+        return false;
+    }
+    return Read((uint16_t)(addr + BK_HEADER + offset), data, n);
 }

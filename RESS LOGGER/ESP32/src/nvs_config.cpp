@@ -4,6 +4,7 @@
 
 static Preferences s_prefs;
 static const char *PREF_NAMESPACE = "ress_cfg";
+static bool s_created = false;
 
 void NVSConfigManager::updateDerivedTopics(SystemConfig &cfg) {
     if (strlen(cfg.topic_telemetry) == 0) {
@@ -32,6 +33,9 @@ void NVSConfigManager::resetDefaults(SystemConfig &cfg) {
     cfg.goodwe_enabled = true;
     cfg.tz_minutes = DEFAULT_TZ_MINUTES;
     strlcpy(cfg.ota_manifest_url, DEFAULT_OTA_MANIFEST_URL, sizeof(cfg.ota_manifest_url));
+    cfg.link_mode = DEFAULT_LINK_MODE;
+    cfg.apn_auto = true;
+    cfg.apn_auth = APN_AUTH_NONE;
     updateDerivedTopics(cfg);
 }
 
@@ -44,6 +48,7 @@ bool NVSConfigManager::loadConfig(SystemConfig &cfg) {
     if (!s_prefs.isKey("initialized")) {
         resetDefaults(cfg);
         saveConfig(cfg);
+        s_created = true;
         return true;
     }
 
@@ -69,6 +74,16 @@ bool NVSConfigManager::loadConfig(SystemConfig &cfg) {
 
     s_prefs.getString("ota_manifest", cfg.ota_manifest_url, sizeof(cfg.ota_manifest_url));
 
+    /* A board updated from older firmware has none of these keys: defaults apply. */
+    cfg.link_mode = s_prefs.getUChar("lk_mode", DEFAULT_LINK_MODE);
+    if (cfg.link_mode > LINK_LTE_ONLY) cfg.link_mode = DEFAULT_LINK_MODE;
+    cfg.apn_auto = s_prefs.getBool("apn_auto", true);
+    cfg.apn_auth = s_prefs.getUChar("apn_auth", APN_AUTH_NONE);
+    if (cfg.apn_auth > APN_AUTH_CHAP) cfg.apn_auth = APN_AUTH_NONE;
+    s_prefs.getString("apn", cfg.apn, sizeof(cfg.apn));
+    s_prefs.getString("apn_usr", cfg.apn_user, sizeof(cfg.apn_user));
+    s_prefs.getString("apn_pwd", cfg.apn_pass, sizeof(cfg.apn_pass));
+
     if (strlen(cfg.wifi_ssid) == 0) strlcpy(cfg.wifi_ssid, DEFAULT_WIFI_SSID, sizeof(cfg.wifi_ssid));
     if (strlen(cfg.wifi_pass) == 0) strlcpy(cfg.wifi_pass, DEFAULT_WIFI_PASS, sizeof(cfg.wifi_pass));
     if (strlen(cfg.mqtt_server) == 0) strlcpy(cfg.mqtt_server, DEFAULT_MQTT_SERVER, sizeof(cfg.mqtt_server));
@@ -77,8 +92,29 @@ bool NVSConfigManager::loadConfig(SystemConfig &cfg) {
     if (strlen(cfg.mqtt_user) == 0) strlcpy(cfg.mqtt_user, DEFAULT_MQTT_USER, sizeof(cfg.mqtt_user));
     if (strlen(cfg.mqtt_pass) == 0) strlcpy(cfg.mqtt_pass, DEFAULT_MQTT_PASS, sizeof(cfg.mqtt_pass));
 
+    /* Firmware from before the backup has no revision key. Its settings were
+     * made by the user, so they count as saved once. */
+    cfg.revision = s_prefs.isKey("s_rev") ? s_prefs.getUInt("s_rev", 0) : 1;
+
     updateDerivedTopics(cfg);
     return true;
+}
+
+bool NVSConfigManager::createdDefaults() { return s_created; }
+
+bool NVSConfigManager::hasRelayStates() {
+    init();
+    return s_prefs.isKey("r1") || s_prefs.isKey("r2") || s_prefs.isKey("r3") || s_prefs.isKey("r4");
+}
+
+bool NVSConfigManager::getFlag(const char *key) {
+    init();
+    return s_prefs.getBool(key, false);
+}
+
+void NVSConfigManager::setFlag(const char *key, bool value) {
+    init();
+    if (s_prefs.getBool(key, false) != value) s_prefs.putBool(key, value);
 }
 
 bool NVSConfigManager::saveConfig(const SystemConfig &cfg) {
@@ -102,6 +138,14 @@ bool NVSConfigManager::saveConfig(const SystemConfig &cfg) {
     s_prefs.putString("t_cmd", cfg.topic_cmd);
 
     s_prefs.putString("ota_manifest", cfg.ota_manifest_url);
+
+    s_prefs.putUChar("lk_mode", cfg.link_mode);
+    s_prefs.putBool("apn_auto", cfg.apn_auto);
+    s_prefs.putUChar("apn_auth", cfg.apn_auth);
+    s_prefs.putString("apn", cfg.apn);
+    s_prefs.putString("apn_usr", cfg.apn_user);
+    s_prefs.putString("apn_pwd", cfg.apn_pass);
+    s_prefs.putUInt("s_rev", cfg.revision);
 
     return stored;
 }

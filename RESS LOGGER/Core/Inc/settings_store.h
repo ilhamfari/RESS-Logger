@@ -41,6 +41,22 @@ bool Settings_SaveTimezone(int16_t minutes);
 bool Settings_LoadRelays(uint8_t *mask);
 bool Settings_SaveRelays(uint8_t mask);
 
+/* Backup copies of the ESP32's own settings (network, MQTT, names). A new ESP32
+ * reads them back. The STM32 does not look inside: it keeps bytes, a length, a
+ * checksum (FNV-1a, the same as the ESP32 uses) and a stamp the ESP32 chooses.
+ * A copy is written in order: header invalidated, data, header last. A power cut
+ * in between leaves no valid copy; the ESP32 then writes it again. */
+#define BACKUP_NET      1U      /* network, MQTT, interval, time zone, 4G */
+#define BACKUP_NAMES    2U      /* names and units of devices, points and inputs */
+#define BACKUP_CHUNK    96U     /* bytes per frame */
+
+bool Backup_Begin(uint8_t id, uint16_t len, uint32_t crc, uint32_t stamp);
+bool Backup_Write(uint8_t id, uint16_t offset, const uint8_t *data, uint16_t n);
+bool Backup_End(uint8_t id);
+/** False if there is no valid copy. */
+bool Backup_Info(uint8_t id, uint16_t *len, uint32_t *crc, uint32_t *stamp);
+bool Backup_Read(uint8_t id, uint16_t offset, uint8_t *data, uint16_t n);
+
 #ifdef __cplusplus
 }
 #endif

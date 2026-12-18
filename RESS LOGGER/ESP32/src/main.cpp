@@ -16,6 +16,8 @@
 #include "modbus_config.h"
 #include "io_config.h"
 #include "gateway_status.h"
+#include "ec200.h"
+#include "restore.h"
 
 static SystemConfig g_cfg;
 static ModbusSystemConfig g_modbus_cfg;
@@ -59,7 +61,10 @@ static void syncStm32Config(uint32_t now) {
     uint32_t revision = 0, resets = 0;
     bool waiting = false;
     if (!STM32UARTBridge::getStmStatus(revision, waiting, resets) ||
-        revision == g_modbus_cfg.revision) return;
+        revision == g_modbus_cfg.revision || !Restore::mayPushSetup()) return;
+    /* The STM32 holds a newer setup (a replaced ESP32 reads it back at boot, see
+     * restore.cpp): sending ours would overwrite it. */
+    if (revision > g_modbus_cfg.revision) return;
     if (s_tried_revision != g_modbus_cfg.revision) {
         s_tried_revision = g_modbus_cfg.revision;
         s_tries = 0;
@@ -103,18 +108,26 @@ void setup() {
     pinMode(LED_PIN, OUTPUT);
     digitalWrite(LED_PIN, LOW);
 
-    pinMode(BUZZER_PIN, OUTPUT);
-    digitalWrite(BUZZER_PIN, LOW);
+    EC200::init();
 
     DisplayStatus::init();
 
     // 1. Load Configurations from Flash
     NVSConfigManager::loadConfig(g_cfg);
+    /* The link to the STM32 first: a new ESP32 takes its settings back from it
+     * before Wi-Fi, MQTT and the time zone are set up. */
+    STM32UARTBridge::init();
+    STM32UARTBridge::setKeepAlive(GatewayStatus::tick);   // long transfers must not silence the heartbeat
+    Restore::syncSettings(g_cfg);
     NTPTimeManager::setTimezone(g_cfg.tz_minutes);
+    EC200::begin(g_cfg.link_mode);  // Wi-Fi only keeps the 4G module off
     /* The inputs first: a table without Modbus devices is valid with them. */
     IoConfigManager::load(g_io_cfg);
     ModbusConfigManager::setInputsInUse(IoConfigManager::anyEnabled(g_io_cfg));
     ModbusConfigManager::load(g_modbus_cfg);
+    STM32UARTBridge::setInputs(&g_io_cfg);
+    /* Sends the setup to the STM32, or (a new ESP32) takes the STM32's back. */
+    Restore::syncSetup(g_modbus_cfg, g_io_cfg);
     /* Device 1 is owned by the Modbus table; mirror it into the legacy field. */
     g_cfg.goodwe_enabled = g_modbus_cfg.devices[0].enabled;
     Serial.printf("[CFG] Board ID : %s\r\n", g_cfg.board_id);
@@ -129,29 +142,30 @@ void setup() {
     }
     Serial.println();
 
-    // 2. Setup STM32 UART Bridge
-    STM32UARTBridge::init();
-    STM32UARTBridge::setInputs(&g_io_cfg);
+    // 2. STM32 UART bridge: callbacks (the link itself is open since step 1)
     STM32UARTBridge::setOnSnapshotReceived(onSnapshotReceived);
     STM32UARTBridge::setOnRelayAck(onRelayAck);
     STM32UARTBridge::setOnTimeRequest([]() { NTPTimeManager::syncToSTM32(); s_resend_config = true; });
 
-    // Restore last saved relay states to STM32 from NVS
-    uint8_t r1 = 0, r2 = 0, r3 = 0, r4 = 0;
-    NVSConfigManager::loadRelayStates(r1, r2, r3, r4);
-    Serial.printf("[MAIN] Restoring relay states from NVS: R1=%u, R2=%u, R3=%u, R4=%u\r\n", r1, r2, r3, r4);
-    delay(50);
-    STM32UARTBridge::sendRelayCommand(1, r1);
-    delay(30);
-    STM32UARTBridge::sendRelayCommand(2, r2);
-    delay(30);
-    STM32UARTBridge::sendRelayCommand(3, r3);
-    delay(30);
-    STM32UARTBridge::sendRelayCommand(4, r4);
-    delay(30);
-    delay(100);
-    if (!STM32UARTBridge::sendModbusConfig(g_modbus_cfg)) {
-        Serial.println("[CFG] Failed to send Modbus configuration to STM32");
+    // Restore last saved relay states to STM32 from NVS. A new ESP32 has none:
+    // the STM32 keeps the states in its own EEPROM, and "all off" from an empty
+    // NVS would switch the user's relays off.
+    if (NVSConfigManager::hasRelayStates()) {
+        uint8_t r1 = 0, r2 = 0, r3 = 0, r4 = 0;
+        NVSConfigManager::loadRelayStates(r1, r2, r3, r4);
+        Serial.printf("[MAIN] Restoring relay states from NVS: R1=%u, R2=%u, R3=%u, R4=%u\r\n", r1, r2, r3, r4);
+        delay(50);
+        STM32UARTBridge::sendRelayCommand(1, r1);
+        delay(30);
+        STM32UARTBridge::sendRelayCommand(2, r2);
+        delay(30);
+        STM32UARTBridge::sendRelayCommand(3, r3);
+        delay(30);
+        STM32UARTBridge::sendRelayCommand(4, r4);
+        delay(30);
+        delay(100);
+    } else {
+        Serial.println("[MAIN] No saved relay state on this ESP32: the STM32 keeps its own");
     }
 
     // 3. Keep the configuration AP available while the station connects in
@@ -193,13 +207,15 @@ void loop() {
     InverterControl::process();
     OTAManager::process();
     NTPTimeManager::process();
+    EC200::process();
     DisplayStatus::process();
 
     uint32_t now = millis();
     GatewayStatus::process();
     syncStm32Config(now);
+    Restore::process();
 
-    if (s_resend_config) {
+    if (s_resend_config && Restore::mayPushSetup()) {
         s_resend_config = false;
         if (!STM32UARTBridge::sendModbusConfig(g_modbus_cfg)) {
             Serial.println("[CFG] Failed to send Modbus configuration to STM32");

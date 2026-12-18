@@ -23,6 +23,7 @@ private:
     static void handleSaveTemplate();
     static void handleDeleteTemplate();
     static void handleSaveSettings();
+    static void handleSaveLte();
     static void handleRelayToggle();
     static void handleRestart();
     static void handleNotFound();

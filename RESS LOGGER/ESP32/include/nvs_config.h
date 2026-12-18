@@ -21,6 +21,19 @@ struct SystemConfig {
     char topic_cmd[128];
 
     char ota_manifest_url[384];
+
+    /* 4G / LTE (EC200) */
+    uint8_t link_mode;     // LINK_* in config.h
+    bool apn_auto;
+    uint8_t apn_auth;      // APN_AUTH_*
+    char apn[48];
+    char apn_user[32];
+    char apn_pass[32];
+
+    /* Counts the saves the user made on the web page. 0 = never saved, never
+     * restored: the factory defaults. It decides which copy is newer, this one
+     * or the backup in the STM32 EEPROM (see restore.h). Not in the web page. */
+    uint32_t revision;
 };
 
 class NVSConfigManager {
@@ -30,6 +43,16 @@ public:
     static bool saveConfig(const SystemConfig &cfg);
     static void resetDefaults(SystemConfig &cfg);
     static void updateDerivedTopics(SystemConfig &cfg);
+
+    /* True if the last loadConfig() found an empty NVS (a new ESP32). */
+    static bool createdDefaults();
+    /* False for an ESP32 that never switched a relay: it must not tell the STM32
+     * "all off" at boot. */
+    static bool hasRelayStates();
+
+    /* Small yes/no marks kept in NVS (a key of at most 15 characters). */
+    static bool getFlag(const char *key);
+    static void setFlag(const char *key, bool value);
 
     static void saveRelayState(uint8_t ch, uint8_t state);
     static void loadRelayStates(uint8_t &r1, uint8_t &r2, uint8_t &r3, uint8_t &r4);

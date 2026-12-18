@@ -16,7 +16,16 @@
 
 // Indicator Pins (From PCB Schematic)
 #define LED_PIN                21
-#define BUZZER_PIN             15
+// (The old buzzer pin GPIO15 is the EC200 TX pin now.)
+
+// EC200 4G module on header J14. ESP32 TX goes to the module MRX pin, RX comes from MTX.
+#define EC200_UART_NUM         2
+#define EC200_TX_PIN           15
+#define EC200_RX_PIN           16
+#define EC200_PWRKEY_PIN       45       // breakout power enable: high = on, low = off. Always driven (the breakout pulls it up to ~4.8 V)
+#define EC200_RESET_PIN        46       // reads 0 V idle (measured): reset is probably active HIGH; ESP32 strapping pin
+#define EC200_SLEEP_PIN        47
+#define EC200_BAUD             115200
 
 // 128x64 SSD1306 OLED on the ESP32-S3 I2C bus.  Change these values here if
 // the PCB routes the display differently or uses another I2C address.
@@ -40,6 +49,19 @@
 #define DEFAULT_MQTT_PASS      "RB261107RFT001"
 
 #define DEFAULT_INTERVAL_MIN   1
+
+// Link mode (stored as a number, never renumber): 0 Wi-Fi only, 1 Wi-Fi then LTE,
+// 2 LTE then Wi-Fi, 3 LTE only. Mode 0 keeps the EC200 module switched off.
+#define LINK_WIFI_ONLY         0
+#define LINK_WIFI_THEN_LTE     1
+#define LINK_LTE_THEN_WIFI     2
+#define LINK_LTE_ONLY          3
+#define DEFAULT_LINK_MODE      LINK_WIFI_THEN_LTE
+
+// APN of the SIM. Auto = the APN the network gives, else a table by operator (Telkomsel: internet).
+#define APN_AUTH_NONE          0
+#define APN_AUTH_PAP           1
+#define APN_AUTH_CHAP          2
 
 // OTA update configuration. The manifest URL is configured from the web UI
 // because each deployment may use a different GitHub repository or server.

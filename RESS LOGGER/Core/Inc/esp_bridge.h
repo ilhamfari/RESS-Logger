@@ -17,6 +17,17 @@
   *                    $ERR,INV,<a>,<reason>,<detail>  reason=INVALID|OFFLINE|EXC|TIMEOUT|VERIFY
   *                    $ERR,<what>,<reason>
   *
+  *   Backup of the ESP32's settings in the EEPROM, and reading the setup back
+  *   (a replaced ESP32; see ESP32/src/restore.cpp). All are stop-and-wait:
+  *                    $CMD,BKPUT,<id>,<len>,<crc>,<stamp>   start a copy (invalidates the old one)
+  *                    $CMD,BKDAT,<id>,<offset>,<hex>        up to 96 bytes
+  *                    $CMD,BKEND,<id>                       verify and make it valid
+  *                    $CMD,BKINFO,<id>      -> $BKI,<id>,<len>,<crc>,<stamp>   (len 0: none)
+  *                    $CMD,BKRD,<id>,<off>  -> $BKD,<id>,<off>,<hex>
+  *                    $CMD,CFGINFO          -> $CFGR,INFO,<revision>,<points>  (0: no setup)
+  *                    $CMD,CFGGET,<slot>    -> $CFGR,DEV, $CFGR,PT (each point), $CFGR,END
+  *                    $CMD,IOGET            -> $CFGR,IO (6 inputs), $CFGR,IOEND
+  *
   *   The STM32 decides when to record and pushes each queued record as a DATA
   *   block, one at a time, waiting for $ACK,TELE.
   *

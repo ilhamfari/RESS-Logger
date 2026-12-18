@@ -15,7 +15,9 @@ for f in ('Inc/esp_bridge.h', 'Inc/esp_watch.h', 'Inc/configurable_modbus.h', 'I
           'Src/flash_queue.c', 'Src/modbus_core.c'):
     shutil.copy(ROOT + 'Core/' + f, 'stm/' + f.split('/')[1])
 for f in ('include/modbus_config.h', 'include/stm32_uart.h', 'src/modbus_config.cpp', 'src/stm32_uart.cpp',
-          'include/io_config.h', 'src/io_config.cpp'):
+          'include/io_config.h', 'src/io_config.cpp', 'include/config.h', 'include/nvs_config.h',
+          'src/nvs_config.cpp', 'include/backup_blob.h', 'src/backup_blob.cpp', 'include/restore.h',
+          'include/restore_logic.h', 'src/restore.cpp'):
     shutil.copy(ROOT + 'ESP32/' + f, 'esp/' + f.split('/')[1])
 
 stm = {
@@ -104,6 +106,7 @@ esp = {
 #define SERIAL_8N1 0
 uint32_t millis();
 void delay(uint32_t ms);
+static inline void feedLoopWDT() {}
 static inline size_t strlcpy(char *d, const char *s, size_t n)
 {
     size_t len = strlen(s);
@@ -131,7 +134,45 @@ struct FakeLink {
 extern FakeConsole Serial;
 extern FakeLink Serial1;
 ''',
-    'Preferences.h': '#pragma once\nstruct Preferences { bool begin(const char *, bool) { return false; } void clear() {} void end() {} };\n',
+    'Preferences.h': '''#pragma once
+#include <map>
+#include <string>
+#include <string.h>
+#include <stdint.h>
+/* The NVS in RAM: forgetting it (g_nvs.kv.clear()) is a new ESP32. */
+struct FakeNvs { std::map<std::string, std::string> kv; };
+extern FakeNvs g_nvs;
+struct Preferences {
+    bool begin(const char *, bool) { return true; }
+    void clear() {}
+    void end() {}
+    bool isKey(const char *k) { return g_nvs.kv.count(k) != 0; }
+    size_t putString(const char *k, const char *v) { g_nvs.kv[k] = v; return strlen(v); }
+    size_t getString(const char *k, char *out, size_t n) {
+        auto it = g_nvs.kv.find(k);
+        if (it == g_nvs.kv.end()) return 0;
+        size_t c = it->second.size() < n - 1 ? it->second.size() : n - 1;
+        memcpy(out, it->second.data(), c); out[c] = 0;
+        return c;
+    }
+    template <class T> size_t put(const char *k, T v) { g_nvs.kv[k] = std::string((const char *)&v, sizeof(T)); return sizeof(T); }
+    template <class T> T get(const char *k, T d) {
+        auto it = g_nvs.kv.find(k);
+        if (it == g_nvs.kv.end()) return d;
+        T v; memcpy(&v, it->second.data(), sizeof(T)); return v;
+    }
+    size_t putBool(const char *k, bool v) { return put<uint8_t>(k, v); }
+    bool getBool(const char *k, bool d) { return get<uint8_t>(k, d) != 0; }
+    size_t putUChar(const char *k, uint8_t v) { return put<uint8_t>(k, v); }
+    uint8_t getUChar(const char *k, uint8_t d) { return get<uint8_t>(k, d); }
+    size_t putShort(const char *k, int16_t v) { return put<int16_t>(k, v); }
+    int16_t getShort(const char *k, int16_t d) { return get<int16_t>(k, d); }
+    size_t putUShort(const char *k, uint16_t v) { return put<uint16_t>(k, v); }
+    uint16_t getUShort(const char *k, uint16_t d) { return get<uint16_t>(k, d); }
+    size_t putUInt(const char *k, uint32_t v) { return put<uint32_t>(k, v); }
+    uint32_t getUInt(const char *k, uint32_t d) { return get<uint32_t>(k, d); }
+};
+''',
     'LittleFS.h': '''#pragma once
 #include <map>
 #include <string>
@@ -153,7 +194,6 @@ struct FakeFS {
 extern FakeFS LittleFS;
 ''',
     'inv_control.h': '#pragma once\n#include <stdint.h>\nstruct InverterControl { static void onStm32Result(uint8_t, bool, const char *, const char *) {} };\n',
-    'config.h': '#pragma once\n#define STM32_RX_PIN 18\n#define STM32_TX_PIN 17\n#define STM32_BAUD_RATE 460800\n',
 }
 for name, text in esp.items():
     open('esp/' + name, 'w').write(text)

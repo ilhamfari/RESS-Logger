@@ -98,8 +98,14 @@ assert.deepStrictEqual(sent, ["/settings", "tz=480"]);
 // board inputs: the fields follow the mode, and numbers are posted as numbers
 const off = () => ({ mode: 0, invert: 0, dec: 0, key: "k", label: "l", unit: "", low: 0, high: 10, param: 250 });
 ctx.io = { ch: [0, 1, 2, 3, 4, 5].map(off) };
+ctx.location.hash = "#inputs";
 run("IO=io;ioDirty=false;M=data;dev=0;render()");
-assert(view().includes("<h2>Board inputs</h2>") && !view().includes('data-f="key"'));
+// the inputs are fixed on the board: always shown, analog and digital apart, no tabs
+assert(view().includes("Analog inputs") && view().includes("Digital inputs"));
+assert.strictEqual((view().match(/class="card io an"/g) || []).length, 4);
+assert.strictEqual((view().match(/class="card io dg"/g) || []).length, 2);
+assert(view().includes("<h1>Analog-Digital</h1>") && !view().includes("Connection"));
+assert(!view().includes('data-f="key"'));
 const type = (io, f, value) => handlers.input({ target: { id: "", type: "text", value, dataset: { io: String(io), f } } });
 type(1, "mode", "2");
 assert(view().includes('data-io="1" data-f="param"') && view().includes("Value at 4 mA"));
@@ -122,4 +128,42 @@ assert.strictEqual(body.ch[0].param, 250);
 ctx.status.io = [{ c: 0, k: "tank", n: "Tank", u: "%", v: 0 }, { c: 1, k: "press", n: "", u: "bar" }];
 const inputs = run("S=status; inputsCard()");
 assert(inputs.includes("<span>Tank</span><b>0 %</b>") && inputs.includes("<span>press</span><b>-</b>"));
+ctx.location.hash = "#devices";
+run("render()");
+assert(view().includes("Connection") && !view().includes("Analog inputs") && !view().includes('data-io='));   // Devices stays Modbus only
+// 4G / LTE page: link mode, live signal, manual APN fields, saving without restart
+ctx.location.hash = "#lte";
+const lteCfg = { ip: "1", rssi: -50, mode: "m", board_id: "B", link_mode: 1, apn_auto: 1, apn: "", apn_user: "", apn_auth: 0, apn_pass_set: false, csrf: "x" };
+ctx.lteCfg = lteCfg;
+ctx.status = { sys: {}, lte: { st: "off" } };
+run("C=lteCfg;S=status;render()");
+assert(view().includes("<h1>4G / LTE</h1>") && view().includes('<option value="1" selected>Wi-Fi first, 4G as failover</option>'));
+assert(view().includes("switched off") && view().includes('id="apnman" hidden'));            // Wi-Fi first, but the module reports off
+assert(run("page()") === "lte");
+const live = (l) => { ctx.status.lte = l; return run("S=status;lteLive()"); };
+assert(live({ st: "starting" }).includes("Module starting"));
+assert(live({ st: "failed" }).includes("No answer from the module"));
+const ready = { st: "ready", read: true, ok: true, bars: 3, rssi: -61, rsrp: -91, rsrq: -13, reg: 1, op: "Telkomsel", tech: "LTE", band: "LTE BAND 3", sim: "READY", plmn: "51010", rev: "R1" };
+const html3 = live(ready);
+assert(html3.includes("Registered") && html3.includes("Good") && html3.includes("-91 dBm (RSRP)") && html3.includes("Telkomsel"));
+assert.strictEqual((html3.match(/<i class="on">/g) || []).length, 3);
+assert(live(Object.assign({}, ready, { ok: false, reg: 2, bars: 0, rsrp: undefined })).includes("Not registered"));
+// the header chip follows the status
+ctx.status.lte = ready; run("S=status;lteChip()");
+assert(el("lte").innerHTML.includes("Telkomsel") && el("lte").hidden === false);
+ctx.status.lte = { st: "off" }; run("S=status;lteChip()");
+assert.strictEqual(el("lte").hidden, true);
+// Manual shows the APN fields; saving posts all values to /api/lte
+el("apnman"); el("ltemsg");
+handlers.input({ target: { id: "", type: "text", value: "0", dataset: { lte: "apn_auto" } } });
+assert.strictEqual(el("apnman").hidden, false);
+handlers.input({ target: { id: "", type: "text", value: "1", dataset: { lte: "apn_auto" } } });
+assert.strictEqual(el("apnman").hidden, true);
+const fields = { link_mode: "2", apn_auto: "0", apn: "internet", apn_user: "", apn_pass: "", apn_auth: "1" };
+ctx.document.querySelectorAll = () => Object.keys(fields).map((k) => ({ dataset: { lte: k }, value: fields[k] }));
+let lteBody = null;
+ctx.fetch = (url, opt) => { if (url === "/api/lte") lteBody = opt.body.toString(); return new Promise(() => {}); };
+click({ ltesave: "1" });
+assert.strictEqual(lteBody, "link_mode=2&apn_auto=0&apn=internet&apn_user=&apn_pass=&apn_auth=1");
+
 console.log("web page checks ok");

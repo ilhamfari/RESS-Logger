@@ -5,7 +5,10 @@
 #include "stm32_uart.h"
 #include "gateway_wifi.h"
 #include "ota_manager.h"
+#include "ec200.h"
+#include "ec200_parse.h"
 #include "modbus_config.h"
+#include "restore.h"
 #include "template_store.h"
 #include "web_ui.h"   /* generated from web/index.html by tools/embed_web.py */
 #include <WebServer.h>
@@ -56,6 +59,7 @@ void WebServerManager::init(SystemConfig &cfg, ModbusSystemConfig &modbusCfg, Io
     s_server.on("/modbus", HTTP_GET, handleApp);
     s_server.on("/update", HTTP_GET, handleApp);
     s_server.on("/settings", HTTP_POST, handleSaveSettings);
+    s_server.on("/api/lte", HTTP_POST, handleSaveLte);
     s_server.on("/modbus", HTTP_POST, handleSaveModbus);
     s_server.on("/relay", HTTP_POST, handleRelayToggle);
     s_server.on("/restart", HTTP_POST, handleRestart);
@@ -114,6 +118,12 @@ void WebServerManager::handleApiConfig() {
     doc["topic_status"] = s_pcfg->topic_status;
     doc["topic_cmd"] = s_pcfg->topic_cmd;
     doc["ota_manifest_url"] = s_pcfg->ota_manifest_url;
+    doc["link_mode"] = s_pcfg->link_mode;
+    doc["apn_auto"] = s_pcfg->apn_auto;
+    doc["apn"] = s_pcfg->apn;
+    doc["apn_user"] = s_pcfg->apn_user;
+    doc["apn_auth"] = s_pcfg->apn_auth;
+    doc["apn_pass_set"] = s_pcfg->apn_pass[0] != '\0';
     /* Passwords are never sent to the browser, only whether one is stored. */
     doc["wifi_pass_set"] = s_pcfg->wifi_pass[0] != '\0';
     doc["mqtt_pass_set"] = s_pcfg->mqtt_pass[0] != '\0';
@@ -159,13 +169,68 @@ void WebServerManager::handleSaveSettings() {
     copyArg("topic_cmd", s_pcfg->topic_cmd, sizeof(s_pcfg->topic_cmd));
     copyArg("ota_manifest_url", s_pcfg->ota_manifest_url, sizeof(s_pcfg->ota_manifest_url));
 
+    ++s_pcfg->revision;               // newer than the backup in the STM32
     if (!NVSConfigManager::saveConfig(*s_pcfg)) {
         s_server.send(500, "text/plain", "Could not store the settings");
         return;
     }
+    Restore::settingsChanged();       // backup in the STM32 EEPROM
     s_server.send(200, "text/plain", "Saved. Restarting.");
     delay(1000);
     ESP.restart();
+}
+
+/* APN text goes into an AT command later, so only plain characters are allowed. */
+static bool plainText(const String &s, size_t max_len, bool allow_space_like) {
+    if (s.length() > max_len) return false;
+    for (size_t i = 0; i < s.length(); ++i) {
+        const char c = s[i];
+        if (c < 0x21 || c > 0x7E || c == '"' || c == '\\') {
+            if (!(allow_space_like && c == ' ')) return false;
+        }
+    }
+    return true;
+}
+
+/* 4G / LTE settings. They apply without a restart. */
+void WebServerManager::handleSaveLte() {
+    const long mode = s_server.hasArg("link_mode") ? s_server.arg("link_mode").toInt() : -1;
+    if (mode < LINK_WIFI_ONLY || mode > LINK_LTE_ONLY) {
+        s_server.send(400, "text/plain", "Unknown link mode");
+        return;
+    }
+    const bool apn_auto = s_server.arg("apn_auto") != "0";
+    const long auth = s_server.hasArg("apn_auth") ? s_server.arg("apn_auth").toInt() : APN_AUTH_NONE;
+    const String apn = s_server.arg("apn"), user = s_server.arg("apn_user"), pass = s_server.arg("apn_pass");
+    if (auth < APN_AUTH_NONE || auth > APN_AUTH_CHAP) {
+        s_server.send(400, "text/plain", "Unknown login type");
+        return;
+    }
+    if (!plainText(apn, sizeof(s_pcfg->apn) - 1U, false) || !plainText(user, sizeof(s_pcfg->apn_user) - 1U, false) ||
+        !plainText(pass, sizeof(s_pcfg->apn_pass) - 1U, false)) {
+        s_server.send(400, "text/plain", "APN, user and password: plain characters only, no spaces or quotes");
+        return;
+    }
+    if (!apn_auto && apn.length() == 0) {
+        s_server.send(400, "text/plain", "Type the APN, or choose Auto");
+        return;
+    }
+    /* An empty password box means "keep it", unless the user name changed. */
+    const bool new_user = user != s_pcfg->apn_user;
+    s_pcfg->link_mode = static_cast<uint8_t>(mode);
+    s_pcfg->apn_auto = apn_auto;
+    s_pcfg->apn_auth = static_cast<uint8_t>(auth);
+    strlcpy(s_pcfg->apn, apn.c_str(), sizeof(s_pcfg->apn));
+    strlcpy(s_pcfg->apn_user, user.c_str(), sizeof(s_pcfg->apn_user));
+    if (pass.length() > 0 || new_user) strlcpy(s_pcfg->apn_pass, pass.c_str(), sizeof(s_pcfg->apn_pass));
+    ++s_pcfg->revision;               // newer than the backup in the STM32
+    if (!NVSConfigManager::saveConfig(*s_pcfg)) {
+        s_server.send(500, "text/plain", "Could not store the settings");
+        return;
+    }
+    Restore::settingsChanged();       // backup in the STM32 EEPROM
+    s_server.send(200, "application/json", "{\"ok\":true}");
+    EC200::setLinkMode(s_pcfg->link_mode);  /* may take a moment when the module is switched off */
 }
 
 void WebServerManager::handleRestart() {
@@ -230,6 +295,25 @@ void WebServerManager::handleApiStatus() {
     STM32UARTBridge::requestLive();
     const GenericTable *live = STM32UARTBridge::getLiveDevices();
     sys["live"] = live != nullptr;
+
+    JsonObject lte = doc["lte"].to<JsonObject>();
+    lte["st"] = EC200::stateName(EC200::state());
+    if (EC200::state() == EC200::State::READY) {
+        const EC200::Info &in = EC200::info();
+        lte["bars"] = in.bars;
+        if (in.rssi != ec200parse::kNone) lte["rssi"] = in.rssi;
+        if (in.rsrp != ec200parse::kNone) lte["rsrp"] = in.rsrp;
+        if (in.rsrq != ec200parse::kNone) lte["rsrq"] = in.rsrq;
+        if (in.reg != ec200parse::kNone) lte["reg"] = in.reg;
+        lte["ok"] = ec200parse::registered(in.reg);
+        lte["op"] = in.op;
+        lte["tech"] = in.tech;
+        lte["band"] = in.band;
+        lte["sim"] = in.sim;
+        lte["plmn"] = in.plmn;
+        lte["rev"] = in.rev;
+        lte["read"] = in.updated_ms != 0;
+    }
 
     JsonObject rel = doc["relays"].to<JsonObject>();
     rel["r1"] = relays.r1;
@@ -618,6 +702,7 @@ void WebServerManager::handleSaveModbus() {
     s_pcfg->goodwe_enabled = s_mcfg->devices[0].enabled;
     NVSConfigManager::saveConfig(*s_pcfg);
     const bool sent = STM32UARTBridge::sendModbusConfig(*s_mcfg);
+    Restore::setupSaved(sent);
     Serial.printf("[WEB] Modbus revision %lu saved; STM32 transfer %s\r\n",
                   (unsigned long)s_mcfg->revision, sent ? "started" : "failed");
     if (!sent) {
@@ -707,7 +792,9 @@ void WebServerManager::handleSaveIo() {
         s_server.send(500, "text/plain", "Could not store configuration");
         return;
     }
-    if (!STM32UARTBridge::sendModbusConfig(*s_mcfg)) {
+    const bool sent = STM32UARTBridge::sendModbusConfig(*s_mcfg);
+    Restore::setupSaved(sent);
+    if (!sent) {
         s_server.send(503, "text/plain", "Saved on the gateway, but the STM32 did not acknowledge. Is its firmware up to date?");
         return;
     }

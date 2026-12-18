@@ -5,6 +5,7 @@
 #include "modbus_core.h"
 #include "ress_sensors.h"
 #include "ress_config.h"
+#include "settings_store.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -62,7 +63,9 @@ static bool SendFrame(const char *payload)
 
     /* strip CRLF for the debug print. The value and point lines are left out:
      * a record has up to 256 of them and printing would stall the loop. */
-    if (!s_quiet && strncmp(payload, "DATA,VAL", 8) != 0 && strcmp(payload, "ACK,CFGPT") != 0)
+    if (!s_quiet && strncmp(payload, "DATA,VAL", 8) != 0 && strcmp(payload, "ACK,CFGPT") != 0 &&
+        strncmp(payload, "CFGR,PT", 7) != 0 && strncmp(payload, "BKD,", 4) != 0 &&
+        strncmp(payload, "ACK,BKDAT", 9) != 0)
         RESS_LOG("ESP", "TX %.*s", n - 2, s_tx);
     return true;
 }
@@ -177,6 +180,175 @@ static void HandleRawRequest(char *tok[])
         }
     }
     SendFrame(reply);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Backup copies and reading the setup back (for a new ESP32)                 */
+/* ------------------------------------------------------------------------- */
+
+static int HexToBytes(const char *hex, uint8_t *out, size_t cap)
+{
+    size_t n = 0U;
+    while (hex[0] != '\0' && hex[1] != '\0')
+    {
+        char pair[3] = { hex[0], hex[1], '\0' };
+        char *end = NULL;
+        unsigned long v = strtoul(pair, &end, 16);
+        if (*end != '\0' || n >= cap) return -1;
+        out[n++] = (uint8_t)v;
+        hex += 2;
+    }
+    return (hex[0] == '\0') ? (int)n : -1;     /* an odd digit is an error */
+}
+
+static void BytesToHex(const uint8_t *data, size_t n, char *out)
+{
+    static const char h[] = "0123456789ABCDEF";
+    for (size_t i = 0U; i < n; i++)
+    {
+        out[2U * i] = h[data[i] >> 4];
+        out[2U * i + 1U] = h[data[i] & 0x0FU];
+    }
+    out[2U * n] = '\0';
+}
+
+static uint32_t FloatBits(float f)
+{
+    uint32_t u;
+    memcpy(&u, &f, sizeof(u));
+    return u;
+}
+
+/* CMD,BKPUT,<id>,<len>,<crc hex>,<stamp> then CMD,BKDAT,<id>,<offset>,<hex> ... then CMD,BKEND,<id> */
+static void HandleBackup(char *tok[], size_t nt)
+{
+    char reply[48];
+    uint8_t id = (uint8_t)strtoul(tok[2], NULL, 10);
+    bool ok = false;
+
+    if (strcmp(tok[1], "BKPUT") == 0 && nt >= 6U)
+    {
+        ok = Backup_Begin(id, (uint16_t)strtoul(tok[3], NULL, 10),
+                          (uint32_t)strtoul(tok[4], NULL, 16), (uint32_t)strtoul(tok[5], NULL, 10));
+        snprintf(reply, sizeof(reply), "%s,BKPUT,%u", ok ? "ACK" : "ERR", (unsigned)id);
+    }
+    else if (strcmp(tok[1], "BKDAT") == 0 && nt >= 5U)
+    {
+        uint8_t data[BACKUP_CHUNK];
+        unsigned long offset = strtoul(tok[3], NULL, 10);
+        int n = HexToBytes(tok[4], data, sizeof(data));
+        ok = n > 0 && Backup_Write(id, (uint16_t)offset, data, (uint16_t)n);
+        snprintf(reply, sizeof(reply), "%s,BKDAT,%u,%lu", ok ? "ACK" : "ERR", (unsigned)id, offset);
+    }
+    else if (strcmp(tok[1], "BKEND") == 0)
+    {
+        ok = Backup_End(id);
+        snprintf(reply, sizeof(reply), "%s,BKEND,%u", ok ? "ACK" : "ERR", (unsigned)id);
+    }
+    else if (strcmp(tok[1], "BKINFO") == 0)
+    {
+        uint16_t len = 0U;
+        uint32_t crc = 0U, stamp = 0U;
+        if (!Backup_Info(id, &len, &crc, &stamp)) len = 0U;       /* length 0 = none */
+        snprintf(reply, sizeof(reply), "BKI,%u,%u,%08lX,%lu", (unsigned)id, (unsigned)len,
+                 (unsigned long)crc, (unsigned long)stamp);
+        SendFrame(reply);
+        return;
+    }
+    else if (strcmp(tok[1], "BKRD") == 0 && nt >= 4U)
+    {
+        uint8_t data[BACKUP_CHUNK];
+        char payload[2U * BACKUP_CHUNK + 32U];
+        uint16_t len = 0U;
+        unsigned long offset = strtoul(tok[3], NULL, 10);
+        if (Backup_Info(id, &len, NULL, NULL) && offset < len)
+        {
+            uint16_t n = (uint16_t)((len - offset) < BACKUP_CHUNK ? (len - offset) : BACKUP_CHUNK);
+            if (Backup_Read(id, (uint16_t)offset, data, n))
+            {
+                int pos = snprintf(payload, sizeof(payload), "BKD,%u,%lu,", (unsigned)id, offset);
+                BytesToHex(data, n, &payload[pos]);
+                s_quiet = true;
+                SendFrame(payload);
+                s_quiet = false;
+                return;
+            }
+        }
+        snprintf(reply, sizeof(reply), "ERR,BKRD,%u", (unsigned)id);
+    }
+    else
+    {
+        snprintf(reply, sizeof(reply), "ERR,%s,%u", tok[1], (unsigned)id);
+    }
+    SendFrame(reply);
+}
+
+/* CMD,CFGINFO -> CFGR,INFO,<revision>,<points>  (revision 0: no setup stored) */
+static void SendConfigInfo(void)
+{
+    char reply[40];
+    uint16_t points = 0U;
+    (void)CM_GetPoints(&points);
+    snprintf(reply, sizeof(reply), "CFGR,INFO,%lu,%u", (unsigned long)CM_GetRevision(), (unsigned)points);
+    SendFrame(reply);
+}
+
+/* CMD,CFGGET,<slot> -> CFGR,DEV ..., CFGR,PT ... (one per point), CFGR,END
+ * The numbers of CFGR,DEV and CFGR,PT follow CFGDEV and CFGPT. Floats go as
+ * their 32 bits in hex: exact, and no float printf is needed. */
+static void SendConfigSlot(uint8_t slot)
+{
+    char payload[200];
+    uint16_t total = 0U;
+    const CM_PointConfig_t *points = CM_GetPoints(&total);
+    const CM_DeviceConfig_t *d = &CM_GetDevices()[slot];
+    unsigned long rev = (unsigned long)CM_GetRevision();
+    uint8_t count = d->point_count;
+    if ((uint32_t)d->first_point + count > total) count = 0U;      /* never read outside the table */
+
+    snprintf(payload, sizeof(payload), "CFGR,DEV,%lu,%u,%u,%s,%u,%lu,%u,%lu,%lu,%u,%u", rev,
+             (unsigned)slot, d->enabled ? 1U : 0U, d->device_key, (unsigned)d->slave_id,
+             (unsigned long)d->baud_rate, (unsigned)d->format, (unsigned long)d->poll_interval_ms,
+             (unsigned long)d->offline_retry_ms, (unsigned)count, (unsigned)d->channel);
+    SendFrame(payload);
+
+    s_quiet = true;     /* up to 64 lines: no console copy */
+    for (uint8_t i = 0U; i < count; i++)
+    {
+        const CM_PointConfig_t *p = &points[d->first_point + i];
+        snprintf(payload, sizeof(payload),
+                 "CFGR,PT,%lu,%u,%u,%u,%u,%s,%u,%u,%u,%u,%08lX,%08lX,%u,%u,%u,%d,%d,%d,%d", rev,
+                 (unsigned)slot, (unsigned)i, p->enabled ? 1U : 0U, p->publish ? 1U : 0U, p->key,
+                 (unsigned)p->function_code, (unsigned)p->address, (unsigned)p->register_count,
+                 (unsigned)p->data_type, (unsigned long)FloatBits(p->scale),
+                 (unsigned long)FloatBits(p->offset), (unsigned)p->decimals, (unsigned)p->transform,
+                 (unsigned)p->auxiliary_address, (int)p->transform_parameter, (int)p->source_a,
+                 (int)p->source_b, (int)p->source_c);
+        SendFrame(payload);
+        HAL_IWDG_Refresh(&hiwdg);
+    }
+    s_quiet = false;
+
+    snprintf(payload, sizeof(payload), "CFGR,END,%lu,%u,%u", rev, (unsigned)slot, (unsigned)count);
+    SendFrame(payload);
+}
+
+/* CMD,IOGET -> CFGR,IO for every channel, then CFGR,IOEND */
+static void SendInputSetup(void)
+{
+    char payload[120];
+    const IO_ChannelConfig_t *c = RESS_IO_GetConfig();
+    unsigned long rev = (unsigned long)CM_GetRevision();
+    for (uint8_t ch = 0U; ch < IO_COUNT; ch++)
+    {
+        snprintf(payload, sizeof(payload), "CFGR,IO,%lu,%u,%u,%u,%u,%s,%08lX,%08lX,%08lX", rev,
+                 (unsigned)ch, (unsigned)c[ch].mode, (unsigned)c[ch].invert, (unsigned)c[ch].decimals,
+                 c[ch].key, (unsigned long)FloatBits(c[ch].low), (unsigned long)FloatBits(c[ch].high),
+                 (unsigned long)FloatBits(c[ch].param));
+        SendFrame(payload);
+    }
+    snprintf(payload, sizeof(payload), "CFGR,IOEND,%lu,%u", rev, (unsigned)IO_COUNT);
+    SendFrame(payload);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -348,6 +520,27 @@ static void HandleFrame(char *line)
         bool ok = channel < IO_COUNT && RESS_IO_SetCounter((uint8_t)channel, strtod(tok[3], NULL));
         snprintf(reply, sizeof(reply), "%s,IOSET,%u", ok ? "ACK" : "ERR", channel);
         SendFrame(reply);
+    }
+    else if (strcmp(tok[0], "CMD") == 0 && nt >= 3U &&
+             (strcmp(tok[1], "BKPUT") == 0 || strcmp(tok[1], "BKDAT") == 0 ||
+              strcmp(tok[1], "BKEND") == 0 || strcmp(tok[1], "BKINFO") == 0 ||
+              strcmp(tok[1], "BKRD") == 0))
+    {
+        HandleBackup(tok, nt);
+    }
+    else if (strcmp(tok[0], "CMD") == 0 && nt >= 2U && strcmp(tok[1], "CFGINFO") == 0)
+    {
+        SendConfigInfo();
+    }
+    else if (strcmp(tok[0], "CMD") == 0 && nt >= 3U && strcmp(tok[1], "CFGGET") == 0)
+    {
+        unsigned long slot = strtoul(tok[2], NULL, 10);
+        if (slot < CM_MAX_DEVICES) SendConfigSlot((uint8_t)slot);
+        else SendFrame("ERR,CFGGET");
+    }
+    else if (strcmp(tok[0], "CMD") == 0 && nt >= 2U && strcmp(tok[1], "IOGET") == 0)
+    {
+        SendInputSetup();
     }
     else if (strcmp(tok[0], "CMD") == 0 && nt >= 3U && strcmp(tok[1], "CFGEND") == 0)
     {

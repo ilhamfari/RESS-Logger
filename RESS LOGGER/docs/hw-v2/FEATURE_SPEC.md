@@ -256,6 +256,8 @@ New pages or sections (additions only):
 
 Config master copy is stored on the ESP32 in LittleFS (not NVS: 256 points would not fit the 20 KB NVS partition) and pushed to the STM32, which keeps its own copy in EEPROM so logging works without the ESP32.
 
+**Added 18 Dec 2026:** the STM32 EEPROM is also the backup of everything else the user sets (network, MQTT, names, units). The two backup areas sit just below the input setup (see `settings_store.c`). A replaced or erased ESP32 reads them back at boot and never overwrites them with defaults (HANDOVER section 9).
+
 ---
 
 ## 8. Memory budgets

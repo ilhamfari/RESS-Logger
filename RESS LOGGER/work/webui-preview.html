@@ -1,0 +1,887 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RESS Logger</title>
+<style>
+:root{--bg:#f9fbfa;--side:#f2f6f3;--card:#fff;--line:#e2e7e3;--text:#121613;--muted:#646e68;--accent:#3f8751;--onaccent:#fff;--soft:#e8f2ea;--ok:#2f7a44;--oksoft:#e3f1e6;--warn:#8a5a00;--warnsoft:#fcf0d5;--bad:#b23a36;--badsoft:#fbe9e8;--off:#eef1ef;--blue:#2f6fb0;--mono:ui-monospace,Consolas,monospace}
+html[data-theme=dark]{--bg:#101412;--side:#141a16;--card:#181f1a;--line:#2a342d;--text:#e9efea;--muted:#98a59c;--accent:#63b476;--onaccent:#0b140d;--soft:#1f3125;--ok:#77cd8b;--oksoft:#1c3423;--warn:#eebc5c;--warnsoft:#3a2e16;--bad:#f58d88;--badsoft:#3f2221;--off:#232b25;--blue:#6aa5e6}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text)}
+svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+aside{position:fixed;top:0;bottom:0;left:0;width:96px;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;padding:12px 8px;gap:8px;z-index:3}
+.logo{width:44px;height:44px;border-radius:10px;background:var(--accent);color:var(--onaccent);display:grid;place-items:center;font-weight:800;margin-bottom:14px}
+aside a{width:74px;padding:9px 0;border-radius:10px;display:flex;flex-direction:column;align-items:center;gap:4px;text-decoration:none;color:var(--muted);font-size:12px;text-align:center;line-height:1.2}
+aside a.on{background:var(--accent);color:var(--onaccent)}
+aside .push{margin-top:auto}
+header{position:sticky;top:0;margin-left:96px;height:58px;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 26px;background:var(--bg);border-bottom:1px solid var(--line);z-index:2}
+header .right{display:flex;gap:10px;align-items:center}
+.chip{border:1px solid var(--line);background:var(--off);border-radius:99px;padding:4px 12px;font-size:13px;white-space:nowrap}
+main{margin-left:96px;padding:24px 26px 80px;max-width:1300px}
+h1{font-size:26px;margin:0}h2{font-size:15px;margin:0 0 10px}
+.sub{color:var(--muted);margin:2px 0 18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:14px;overflow-x:auto}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));margin-bottom:14px}.grid>.card{margin:0}
+.stats{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));margin-bottom:14px}.stats .card{margin:0}
+.stats span{color:var(--muted)}.stats b{display:block;font-size:22px;margin-top:6px;overflow-wrap:anywhere}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.muted{color:var(--muted)}.small{font-size:12px}.mono{font-family:var(--mono)}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:99px;font-size:12px;font-weight:600;white-space:nowrap}
+.pill:before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.ok{background:var(--oksoft);color:var(--ok)}.warn{background:var(--warnsoft);color:var(--warn)}.bad{background:var(--badsoft);color:var(--bad)}.off{background:var(--off);color:var(--muted)}
+button{font:inherit;font-weight:600;border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:9px;padding:7px 14px;cursor:pointer}
+button:disabled{opacity:.5;cursor:not-allowed}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--onaccent)}
+button.danger{background:var(--badsoft);border-color:var(--badsoft);color:var(--bad)}
+label{display:block;font-size:13px;color:var(--muted)}
+input,select{display:block;width:100%;margin-top:4px;font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:9px;padding:7px 10px}
+input[type=checkbox]{display:inline-block;width:auto;margin:0 6px 0 0;vertical-align:middle;accent-color:var(--accent)}
+.fields{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+.pwd{display:flex;gap:6px;align-items:flex-end}.pwd input{flex:1}
+.switch{position:relative;vertical-align:middle;width:46px;height:26px;border-radius:99px;border:0;background:var(--line);padding:0}
+.switch:after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:.2s;box-shadow:0 1px 3px #0004}
+.switch.on{background:var(--accent)}.switch.on:after{left:23px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:11px 8px;border-bottom:1px solid var(--line)}
+th{font-size:13px}tr:last-child td{border-bottom:0}
+.status td:first-child{color:var(--muted);width:38%}
+.act{white-space:nowrap;text-align:right}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
+.tabs button{border-color:transparent;background:none;color:var(--muted)}.tabs button.on{background:var(--off);color:var(--text)}.tabs button.primary{background:var(--accent);color:var(--onaccent)}
+.values{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px;margin-top:12px}
+.val{border:1px solid var(--line);border-radius:10px;padding:9px 11px;min-width:0}.val span{display:block;font-size:12px;color:var(--muted)}.val b{font-size:18px;overflow-wrap:anywhere}
+.path{display:flex;gap:6px;margin-bottom:14px}.node{flex:1;background:var(--card);border:1px solid var(--line);border-top:3px solid var(--accent);border-radius:10px;padding:10px 12px;min-width:0}
+.node.w{border-top-color:var(--warn)}.node.b{border-top-color:var(--bad)}.node b{display:block}.arrow{align-self:center;color:var(--muted)}
+.meter{height:8px;background:var(--off);border-radius:99px;overflow:hidden;margin:8px 0}.meter i{display:block;height:100%;width:0;background:var(--accent)}
+.sect{display:flex;align-items:baseline;gap:10px;margin:22px 0 6px}.sect h2{margin:0;font-size:18px}
+.grp{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin:14px 0 8px}
+.grp.an{color:var(--accent)}.grp.dg{color:var(--blue)}
+.io{margin:0}
+.io .big{display:block;font-size:26px;margin:6px 0 2px}.io.dg .big{color:var(--blue)}
+.io .meter i{background:var(--accent)}
+.io .fields{grid-template-columns:repeat(auto-fit,minmax(130px,1fr));margin-top:10px}
+.iogrid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(250px,1fr))}
+.bars{display:inline-flex;gap:2px;align-items:flex-end;height:15px;vertical-align:middle;margin-right:6px}.bars i{width:4px;background:var(--line);border-radius:1px}.bars i:nth-child(1){height:5px}.bars i:nth-child(2){height:8px}.bars i:nth-child(3){height:11px}.bars i:nth-child(4){height:15px}.bars i.on{background:var(--accent)}
+.save{position:sticky;bottom:10px;background:var(--card);border:1px solid var(--accent);border-radius:12px;padding:10px 14px;box-shadow:0 6px 20px #0002}
+code,pre{font-family:var(--mono);background:var(--off);border-radius:6px}code{padding:2px 6px;overflow-wrap:anywhere}pre{padding:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.note{border-left:3px solid var(--accent);background:var(--soft);padding:8px 12px;border-radius:0 8px 8px 0;margin-top:12px;font-size:13px}
+.shade{position:fixed;inset:0;background:#0006;z-index:5}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:min(560px,100%);background:var(--card);z-index:6;display:flex;flex-direction:column;border-left:2px solid var(--accent)}
+.dhead{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 16px;background:#1c2620;color:#eaf2ec}
+.dhead .mono{font-size:17px;font-weight:700}.dhead small{display:block;color:#9fb3a5;letter-spacing:.08em;text-transform:uppercase;font-size:11px}
+.dbody{overflow:auto;padding:14px 16px;flex:1}
+fieldset{border:1px solid var(--line);padding:0;margin:14px 0 0;min-width:0}
+legend{font-size:11px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;padding:0 6px;margin-left:8px}
+.prop{display:grid;grid-template-columns:150px 1fr;align-items:center;border-bottom:1px solid var(--line)}.prop:last-child{border-bottom:0}
+.prop>span{padding:6px 10px;font-size:13px;color:var(--muted);background:var(--side);align-self:stretch;display:flex;align-items:center}
+.prop>div{padding:4px 8px;min-width:0}
+.prop input,.prop select{margin:0;border-radius:3px;font-family:var(--mono);font-size:13px;padding:5px 8px}
+.dfoot{display:flex;gap:8px;justify-content:flex-end;padding:12px 16px;border-top:1px solid var(--line)}.dfoot .danger{margin-right:auto}
+@media(max-width:760px){
+ aside{top:auto;right:0;width:auto;flex-direction:row;justify-content:space-around;border-right:0;border-top:1px solid var(--line);padding:4px}
+ .logo{display:none}aside .push{margin:0}aside a{width:auto;flex:1;font-size:11px}
+ header,main{margin-left:0}header{padding:0 12px}.hide-s{display:none}
+ main{padding:16px 12px 110px}.path{flex-direction:column}.arrow{display:none}
+ .prop{grid-template-columns:110px 1fr}.save{bottom:72px}
+}
+</style>
+</head>
+<body>
+<aside id="nav"></aside>
+<header>
+  <b id="title"></b>
+  <div class="right">
+    <span class="chip" id="lte" hidden></span>
+    <span class="chip hide-s" id="clock"></span>
+    <span class="chip hide-s mono" id="board">-</span>
+    <button id="theme"></button>
+  </div>
+</header>
+<main id="view">Loading...</main>
+<div id="drawer"></div>
+<script>/* Fake gateway for the web page preview. Nothing here talks to a board.
+ * make_preview.py puts this in front of the real page and fills in DATA. */
+(function () {
+  var DATA = {"goodwe": {"en": 1, "tpl": "goodwe", "name": "GoodWe GW10KT-DT", "key": "inv_gw", "slave": 247, "ch": 0, "baud": 9600, "fmt": 1, "poll": 5000, "retry": 15000, "pts": [[1, 1, "serial", "Device serial", "", 3, 512, 8, 8, 1, 0, 0, 0, 0, 0, -1, -1, -1], [1, 1, "model", "Device model", "", 3, 528, 5, 8, 1, 0, 0, 0, 0, 0, -1, -1, -1], [1, 1, "err_code", "Error code", "", 3, 544, 2, 2, 1, 0, 0, 0, 0, 0, -1, -1, -1], [1, 1, "run_hours", "Operating hours", "h", 3, 548, 2, 2, 1, 0, 0, 0, 0, 0, -1, -1, -1], [1, 1, "inv_status", "Inverter status", "", 3, 564, 1, 0, 1, 0, 0, 1, 0, 0, -1, -1, -1], [1, 1, "grid_status", "Grid status", "", 3, 564, 1, 0, 1, 0, 0, 2, 0, 0, -1, -1, -1], [1, 1, "t_int", "Internal temperature", "C", 3, 565, 1, 0, 0.1, 0, 1, 0, 0, 0, -1, -1, -1], [1, 1, "mppt1_v", "MPPT 1 voltage", "V", 3, 550, 1, 0, 0.1, 0, 1, 0, 0, 0, -1, -1, -1], [1, 1, "mppt1_i", "MPPT 1 current", "A", 3, 552, 1, 0, 0.1, 0, 1, 0, 0, 0, -1, -1, -1], [1, 1, "mppt1_p", "MPPT 1 power", "W", 0, 0, 0, 0, 1, 0, 1, 3, 0, 0, 7, 8, -1], [1, 1, "mppt2_v", "MPPT 2 voltage", "V", 3, 551, 1, 0, 0.1, 0, 1, 0, 0, 0, -1, -1, -1], [1, 1, "mppt2_i", "MPPT 2 current", "A", 3, 553, 1, 0, 0.1, 0, 1, 0, 0, 0, -1, -1, -1], [1, 1, "mppt2_p", "MPPT 2 power", "W", 0, 0, 0, 0, 1, 0, 1, 3, 0, 0, 10, 11, -1], [1, 1, "pv_p", "PV power total", "W", 0, 0, 0, 0, 1, 0, 1, 4, 0, 0, 9, 12, -1], [1, 1, "inv_p_out", "AC active power", "W", 3, 563, 1, 0, 1, 0, 0, 0, 0, 0, -1, -1, -1], [1, 1, "pf", "Power factor", "", 3, 886, 1, 0, 0.001, 0, 3, 0, 0, 0, -1, -1, -1], [1, 1, "v_a", "Phase A voltage", "V", 3, 554, 1, 0, 0.1, 0, 1, 0, 0, 0, -1, -1, -1], [1, 1, "v_b", "Phase B voltage", "V", 3, 555, 1, 0, 0.1, 0, 1, 0, 0, 0, -1, -1, -1], [1, 1, "v_c", "Phase C voltage", "V", 3, 556, 1, 0, 0.1, 0, 1, 0, 0, 0, -1, -1, -1], [1, 1, "i_a", "Phase A current", "A", 3, 557, 1, 0, 0.1, 0, 1, 0, 0, 0, -1, -1, -1], [1, 1, "i_b", "Phase B current", "A", 3, 558, 1, 0, 0.1, 0, 1, 0, 0, 0, -1, -1, -1], [1, 1, "i_c", "Phase C current", "A", 3, 559, 1, 0, 0.1, 0, 1, 0, 0, 0, -1, -1, -1], [1, 1, "f_a", "Phase A frequency", "Hz", 3, 560, 1, 0, 0.01, 0, 2, 0, 0, 0, -1, -1, -1], [1, 1, "f_b", "Phase B frequency", "Hz", 3, 561, 1, 0, 0.01, 0, 2, 0, 0, 0, -1, -1, -1], [1, 1, "f_c", "Phase C frequency", "Hz", 3, 562, 1, 0, 0.01, 0, 2, 0, 0, 0, -1, -1, -1], [1, 1, "f", "Grid frequency", "Hz", 0, 0, 0, 0, 1, 0, 2, 5, 0, 0, 22, 23, 24], [1, 1, "v_ab", "Line AB voltage", "V", 3, 30115, 1, 0, 0.1, 0, 1, 0, 0, 0, -1, -1, -1], [1, 1, "v_bc", "Line BC voltage", "V", 3, 30116, 1, 0, 0.1, 0, 1, 0, 0, 0, -1, -1, -1], [1, 1, "v_ca", "Line CA voltage", "V", 3, 30117, 1, 0, 0.1, 0, 1, 0, 0, 0, -1, -1, -1], [1, 1, "pv_e", "PV energy total", "kWh", 3, 546, 2, 2, 0.1, 0, 1, 0, 0, 0, -1, -1, -1], [1, 1, "e_today", "Energy today", "kWh", 3, 566, 1, 0, 0.1, 0, 1, 0, 0, 0, -1, -1, -1]]}, "larkin": {"en": 1, "tpl": "larkin", "name": "Larkin power meter", "key": "meter_lk", "slave": 1, "ch": 0, "baud": 9600, "fmt": 2, "poll": 1000, "retry": 5000, "pts": [[1, 1, "v_a", "Phase A voltage", "V", 3, 37, 1, 1, 1, 0, 1, 6, 35, 8, -1, -1, -1], [1, 1, "v_b", "Phase B voltage", "V", 3, 38, 1, 1, 1, 0, 1, 6, 35, 8, -1, -1, -1], [1, 1, "v_c", "Phase C voltage", "V", 3, 39, 1, 1, 1, 0, 1, 6, 35, 8, -1, -1, -1], [1, 1, "v_ab", "Line AB voltage", "V", 3, 40, 1, 1, 1, 0, 1, 6, 35, 8, -1, -1, -1], [1, 1, "v_bc", "Line BC voltage", "V", 3, 41, 1, 1, 1, 0, 1, 6, 35, 8, -1, -1, -1], [1, 1, "v_ca", "Line CA voltage", "V", 3, 42, 1, 1, 1, 0, 1, 6, 35, 8, -1, -1, -1], [1, 1, "i_a", "Phase A current", "A", 3, 43, 1, 1, 1, 0, 3, 6, 35, 0, -1, -1, -1], [1, 1, "i_b", "Phase B current", "A", 3, 44, 1, 1, 1, 0, 3, 6, 35, 0, -1, -1, -1], [1, 1, "i_c", "Phase C current", "A", 3, 45, 1, 1, 1, 0, 3, 6, 35, 0, -1, -1, -1], [1, 1, "p_a", "Phase A active power", "W", 3, 46, 1, 1, 1, 0, 1, 7, 36, 0, -1, -1, -1], [1, 1, "p_b", "Phase B active power", "W", 3, 47, 1, 1, 1, 0, 1, 7, 36, 1, -1, -1, -1], [1, 1, "p_c", "Phase C active power", "W", 3, 48, 1, 1, 1, 0, 1, 7, 36, 2, -1, -1, -1], [1, 1, "p", "Total active power", "W", 3, 49, 1, 1, 1, 0, 1, 7, 36, 3, -1, -1, -1], [1, 1, "q_a", "Phase A reactive power", "var", 3, 50, 1, 1, 1, 0, 1, 7, 36, 4, -1, -1, -1], [1, 1, "q_b", "Phase B reactive power", "var", 3, 51, 1, 1, 1, 0, 1, 7, 36, 5, -1, -1, -1], [1, 1, "q_c", "Phase C reactive power", "var", 3, 52, 1, 1, 1, 0, 1, 7, 36, 6, -1, -1, -1], [1, 1, "q", "Total reactive power", "var", 3, 53, 1, 1, 1, 0, 1, 7, 36, 7, -1, -1, -1], [1, 1, "s_a", "Phase A apparent power", "VA", 3, 58, 1, 1, 1, 0, 1, 6, 36, 8, -1, -1, -1], [1, 1, "s_b", "Phase B apparent power", "VA", 3, 59, 1, 1, 1, 0, 1, 6, 36, 8, -1, -1, -1], [1, 1, "s_c", "Phase C apparent power", "VA", 3, 60, 1, 1, 1, 0, 1, 6, 36, 8, -1, -1, -1], [1, 1, "s", "Total apparent power", "VA", 3, 61, 1, 1, 1, 0, 1, 6, 36, 8, -1, -1, -1], [1, 1, "pf_a", "Phase A power factor", "", 3, 54, 1, 1, 0.001, 0, 3, 0, 0, 0, -1, -1, -1], [1, 1, "pf_b", "Phase B power factor", "", 3, 55, 1, 1, 0.001, 0, 3, 0, 0, 0, -1, -1, -1], [1, 1, "pf_c", "Phase C power factor", "", 3, 56, 1, 1, 0.001, 0, 3, 0, 0, 0, -1, -1, -1], [1, 1, "pf", "Average power factor", "", 3, 57, 1, 1, 0.001, 0, 3, 0, 0, 0, -1, -1, -1], [1, 1, "f", "Grid frequency", "Hz", 3, 62, 1, 1, 0.01, 0, 2, 0, 0, 0, -1, -1, -1]]}, "sungrow": {"en": 1, "tpl": "sungrow", "name": "Sungrow inverter", "key": "inv_sg", "slave": 3, "ch": 0, "baud": 9600, "fmt": 0, "poll": 5000, "retry": 15000, "pts": [[1, 1, "pv_e", "PV energy total", "kWh", 4, 5003, 2, 4, 0.1, 0, 1, 0, 0, 0, -1, -1, -1], [1, 1, "t_int", "Internal temperature", "C", 4, 5007, 1, 1, 0.1, 0, 1, 0, 0, 0, -1, -1, -1], [1, 1, "mppt1_v", "PV voltage", "V", 4, 5010, 1, 0, 0.1, 0, 1, 0, 0, 0, -1, -1, -1], [1, 1, "mppt1_i", "PV current", "A", 4, 5011, 1, 0, 0.1, 0, 1, 0, 0, 0, -1, -1, -1], [1, 1, "pv_p", "PV power", "W", 4, 5016, 2, 4, 1, 0, 0, 0, 0, 0, -1, -1, -1], [1, 1, "inv_status", "Inverter status", "", 4, 12999, 1, 0, 1, 0, 0, 0, 0, 0, -1, -1, -1], [1, 1, "load_p", "Load power", "W", 4, 13008, 2, 5, 1, 0, 0, 0, 0, 0, -1, -1, -1], [1, 1, "inv_p_out", "Output power", "W", 4, 13034, 2, 5, 1, 0, 0, 0, 0, 0, -1, -1, -1]]}, "custom": {"en": 1, "tpl": "custom", "name": "Custom device", "key": "custom", "slave": 1, "ch": 0, "baud": 9600, "fmt": 0, "poll": 5000, "retry": 15000, "pts": [[1, 1, "point_0", "New point", "", 3, 0, 1, 0, 1, 0, 0, 0, 0, 0, -1, -1, -1]]}, "types": ["U16", "S16", "U32 ABCD", "S32 ABCD", "U32 CDAB", "S32 CDAB", "Float ABCD", "Float CDAB", "ASCII", "U32 BADC", "S32 BADC", "U32 DCBA", "S32 DCBA", "Float BADC", "Float DCBA", "U8 high byte", "U8 low byte", "S8 high byte", "S8 low byte", "U64", "S64", "Float64", "Bit (param)"], "calc": ["Linear", "GoodWe status", "GoodWe grid", "Multiply", "Add", "Average 3", "Larkin unsigned", "Larkin signed"]};
+  var empty = function () { return { en: 0, tpl: "custom", name: "", key: "", slave: 1, ch: 0, baud: 9600, fmt: 0, poll: 5000, retry: 15000, pts: [] }; };
+  var copy = function (o) { return JSON.parse(JSON.stringify(o)); };
+  var devices = [copy(DATA.goodwe), copy(DATA.larkin)];
+  devices[1].ch = 1; devices[1].slave = 1;
+  while (devices.length < 16) devices.push(empty());
+
+  var ch = function (mode, key, label, unit, low, high, param, dec, invert) {
+    return { mode: mode, invert: invert || 0, dec: dec, key: key, label: label, unit: unit, low: low, high: high, param: param };
+  };
+  var io = { ch: [
+    ch(1, "tank", "Tank level", "%", 0, 100, 250, 1),
+    ch(2, "press", "Line pressure", "bar", 0, 16, 250, 2),
+    ch(0, "ai3", "Analog input 3", "", 0, 10, 250, 2),
+    ch(0, "ai4", "Analog input 4", "", 0, 10, 250, 2),
+    ch(2, "water", "Water meter", "m3", 0, 0, 1000, 3),
+    ch(1, "door", "Door contact", "", 0, 0, 1, 0, 1)
+  ] };
+  /* fake 4G module: starts after 4 s, bars change a little */
+  var lteCfg = { link_mode: 1, apn_auto: 1, apn: "", apn_user: "", apn_auth: 0, apn_pass_set: false };
+  var lteStart = Date.now();
+  var lteStatus = function () {
+    if (!lteCfg.link_mode) return { st: "off" };
+    if (Date.now() - lteStart < 4000) return { st: "starting" };
+    var rsrp = Math.round(-92 + 6 * Math.sin((Date.now() - started) / 5000));
+    return { st: "ready", read: true, ok: true, bars: rsrp >= -85 ? 4 : rsrp >= -95 ? 3 : 2, rssi: -61, rsrp: rsrp, rsrq: -11, reg: 1,
+             op: "Telkomsel", tech: "LTE", band: "LTE BAND 3", sim: "READY", plmn: "51010", rev: "EC200UEUAAR03A22M08" };
+  };
+  var rev = 7, relays = { r1: 0, r2: 1 }, pulses = 1234567, started = Date.now();
+
+  var reply = function (body, code) {
+    var json = typeof body !== "string";
+    return Promise.resolve(new Response(json ? JSON.stringify(body) : body,
+      { status: code || 200, headers: { "Content-Type": json ? "application/json" : "text/plain" } }));
+  };
+  var wave = function (base, span, period) { return base + span * Math.sin((Date.now() - started) / period); };
+
+  /* what the logger would measure right now, per input */
+  var inputStatus = function () {
+    var out = [];
+    io.ch.forEach(function (c, i) {
+      if (!+c.mode) return;
+      var v, o = { c: i, k: c.key, n: c.label, u: c.unit };
+      if (i < 4) v = +(+c.low + (+c.high - +c.low) * (0.5 + 0.35 * Math.sin((Date.now() - started) / (4000 + i * 900)))).toFixed(+c.dec);
+      else if (+c.mode === 2) v = +(pulses / +c.param).toFixed(+c.dec);
+      else v = (Date.now() - started) % 20000 < 6000 ? 1 : 0;
+      o.v = v;
+      out.push(o);
+    });
+    return out;
+  };
+  setInterval(function () { pulses += 3; }, 1000);
+
+  var status = function () {
+    return {
+      sys: { fw: "0.1.0", board_id: "RESS-PREVIEW01", wifi_ssid: "Preview-WiFi", rssi: -58, ip: "192.168.1.50", mqtt: true,
+             mqtt_srv: "broker.example.com:1883", ntp: new Date().toISOString().slice(0, 19).replace("T", " "),
+             seq: 128, epoch: Math.floor(Date.now() / 1000) - 20, stm_age: 1, live: true },
+      lte: lteStatus(),
+      relays: relays,
+      io: inputStatus(),
+      modbus: devices.map(function (d, i) {
+        var metrics = [];
+        if (+d.en) d.pts.slice(0, 8).forEach(function (p, n) { metrics.push({ k: p[2], v: +wave(100 + n * 10 + i, 3, 2500 + n * 300).toFixed(1) }); });
+        return { name: d.name, key: d.key, enabled: !!+d.en, online: !!+d.en, metrics: metrics };
+      })
+    };
+  };
+
+  var body = function (opt) {
+    var b = opt && opt.body;
+    if (b && typeof b === "object" && b.constructor && b.constructor.name === "URLSearchParams") return Object.fromEntries(b);
+    return b;
+  };
+
+  window.fetch = function (url, opt) {
+    opt = opt || {};
+    var u = new URL(url, "http://preview"), p = u.pathname, post = (opt.method || "GET") === "POST";
+    if (p === "/api/config") return reply({ fw: "0.1.0", ip: "192.168.1.50", rssi: -58, mode: "AP + Station (Connected)", wifi_ssid: "Preview-WiFi",
+      mqtt_server: "broker.example.com", mqtt_port: 1883, board_id: "RESS-PREVIEW01", mqtt_user: "", send_interval: 1, tz: 420,
+      topic_telemetry: "ress/RESS-PREVIEW01/telemetry", topic_status: "ress/RESS-PREVIEW01/status", topic_cmd: "ress/RESS-PREVIEW01/cmd",
+      ota_manifest_url: "", wifi_pass_set: true, mqtt_pass_set: false, csrf: "preview",
+      link_mode: lteCfg.link_mode, apn_auto: lteCfg.apn_auto, apn: lteCfg.apn, apn_user: lteCfg.apn_user, apn_auth: lteCfg.apn_auth, apn_pass_set: lteCfg.apn_pass_set });
+    if (p === "/api/lte" && post) {
+      var d = body(opt);
+      if (+d.apn_auto === 0 && !d.apn) return reply("Type the APN, or choose Auto", 400);
+      lteCfg = { link_mode: +d.link_mode, apn_auto: +d.apn_auto, apn: d.apn, apn_user: d.apn_user, apn_auth: +d.apn_auth, apn_pass_set: !!d.apn_pass };
+      lteStart = Date.now();
+      return reply({ ok: true });
+    }
+    if (p === "/api/status") return reply(status());
+    if (p === "/api/modbus") return reply({ rev: rev, max: 64, total: 256, types: DATA.types, calc: DATA.calc, devices: devices });
+    if (p === "/api/modbus/template") return reply(copy(DATA[u.searchParams.get("name")] || DATA.custom));
+    if (p === "/api/templates" && !post) return reply({ max: 16, list: [] });
+    if (p === "/api/io" && !post) return reply(io);
+    if (p === "/api/io" && post) {
+      var next = JSON.parse(body(opt));
+      for (var i = 0; i < next.ch.length; i++) {
+        var c = next.ch[i];
+        if (+c.mode && !/^[a-z][a-z0-9_]{0,11}$/.test(c.key)) return reply("Rejected: " + IO_NAME(i) + ": the key must be a-z, 0-9 or _, starting with a letter", 400);
+        if (c.low === null || c.high === null || c.param === null) return reply("A field is empty or not a number", 400);
+      }
+      io = next; rev++;
+      return reply({ rev: rev });
+    }
+    if (p === "/api/io/counter") {
+      var f = body(opt), v = Number(f.value), c4 = io.ch[+f.ch];
+      if (!c4 || +c4.mode !== 2 || !(v >= 0)) return reply("Enter a number of 0 or more for a saved counter input", 400);
+      pulses = Math.round(v * +c4.param);
+      return reply("Counter set");
+    }
+    if (p === "/modbus" && post) { devices = JSON.parse(body(opt)).devices; rev++; return reply("Saved and applied"); }
+    if (p === "/relay") { var r = body(opt); relays["r" + r.ch] = +r.st; return reply({ status: "ok" }); }
+    if (p === "/api/modbus/test") return reply("Preview only: no device is connected", 504);
+    if (p === "/api/ntp-sync") return reply({ message: "Preview only" });
+    if (p === "/api/wifi-scan") return reply([{ ssid: "Preview-WiFi", rssi: -58, secure: true, channel: 6 }]);
+    return reply("Not available in the preview", 404);
+  };
+  function IO_NAME(i) { return i < 4 ? "AI" + (i + 1) : "DI" + (i - 3); }
+
+  var bar = document.createElement("div");
+  bar.textContent = "PREVIEW: fake data, nothing is sent to a board. Reload the page to reset.";
+  bar.style.cssText = "position:fixed;left:0;right:0;bottom:0;z-index:9;background:#8a5a00;color:#fff;font:12px system-ui;text-align:center;padding:3px";
+  document.addEventListener("DOMContentLoaded", function () { document.body.appendChild(bar); });
+})();
+</script>
+<script>
+"use strict";
+var C=null,S=null,M=null;                       /* settings, live status, Modbus table */
+var dev=0,edit=null,draft=null,isNew=false,dirty=false,busy=false;
+var testHex=null,testOut="";                    /* "Test a request" input and result */
+var IO=null,ioDirty=false,ioMsg="";             /* board input setup; null if not available */
+var IO_TAB=["ADC1","ADC2","ADC3","ADC4","DI1","DI2"];       /* fixed inputs of the board, always shown */
+var IO_WIRE=["AIN0: J11 pin 2 or P1 pin 3","AIN1: J11 pin 3 or P1 pin 4","AIN2: J11 pin 4 or P1 pin 5","AIN3: J11 pin 5 or P1 pin 6","IN_0: opto input (PA5)","IN_1: opto input (PA6)"];
+var DERIVED=[3,4,5];                            /* Multiply, Add, Average 3 */
+/* Time zones, minutes from UTC */
+var ZONES=[-720,-660,-600,-570,-540,-480,-420,-360,-300,-240,-210,-180,-120,-60,0,60,120,180,210,240,270,300,330,345,360,390,420,480,525,540,570,600,630,660,720,765,780,840];
+
+function $(id){return document.getElementById(id);}
+function esc(s){return String(s===undefined||s===null?"":s).replace(/[&<>"']/g,function(c){return "&#"+c.charCodeAt(0)+";";});}
+function two(n){return String(n).padStart(2,"0");}
+function now(){var d=new Date();return d.getFullYear()+"-"+two(d.getMonth()+1)+"-"+two(d.getDate())+" "+two(d.getHours())+":"+two(d.getMinutes())+":"+two(d.getSeconds());}
+function api(url,opt){return fetch(url,opt).then(function(r){if(!r.ok)return r.text().then(function(t){throw new Error(t||("HTTP "+r.status));});return r;});}
+function json(url){return api(url).then(function(r){return r.json();});}
+function form(obj){return {method:"POST",body:new URLSearchParams(obj)};}
+function pill(c,t){return '<span class="pill '+c+'">'+t+"</span>";}
+function field(label,value,attr){return "<label>"+label+'<input value="'+esc(value)+'" '+(attr||"")+"></label>";}
+function opts(list,sel){return list.map(function(o){var v=Array.isArray(o)?o[0]:o,t=Array.isArray(o)?o[1]:o;return '<option value="'+esc(v)+'"'+(String(v)===String(sel)?" selected":"")+">"+esc(t)+"</option>";}).join("");}
+function select(label,list,value,attr){return "<label>"+label+"<select "+(attr||"")+">"+opts(list,value)+"</select></label>";}
+function numbered(list){return list.map(function(t,i){return [i,t];});}
+function zone(m){var a=Math.abs(m);return "UTC"+(m<0?"-":"+")+two(Math.floor(a/60))+":"+two(a%60);}
+function quality(rssi){return rssi>=-55?"Excellent":rssi>=-67?"Good":rssi>=-78?"Fair":"Weak";}
+function hex(n){return n.toString(16).toUpperCase().padStart(2,"0");}
+function crc(b){var c=0xFFFF;b.forEach(function(x){c^=x;for(var i=0;i<8;i++)c=c&1?(c>>1)^0xA001:c>>1;});return [c&255,c>>8];}
+function hasData(){return S&&(S.sys.live||S.sys.epoch||S.sys.seq);}
+function devState(i){
+  var m=S&&S.modbus[i];
+  if(!m)return pill("off","-");
+  if(!m.enabled)return pill("off","Disabled");
+  if(!hasData())return pill("off","Waiting");
+  return m.online?pill("ok","Online"):pill("warn","Offline");
+}
+function lastValue(i,key){
+  var m=S&&S.modbus[i];
+  if(!m||!m.online)return "-";
+  var v=m.metrics.find(function(x){return x.k===key;});
+  return v?v.v:"-";
+}
+function withUnit(i,key,unit){var v=lastValue(i,key);return v==="-"?v:v+" "+unit;}
+function inputText(x){return x&&x.v!==undefined?x.v+(x.u?" "+x.u:""):"-";}
+function inputValue(i){
+  var x=S&&S.io&&S.io.find(function(v){return v.c===i;});
+  if(x&&x.v!==undefined&&i>=4&&IO&&+IO.ch[i].mode===1)return +x.v?"ON":"OFF";
+  return inputText(x);
+}
+/* Share of the scale (0-100) for the meter of an analog input. */
+function inputPct(i){
+  var x=S&&S.io&&S.io.find(function(v){return v.c===i;}),c=IO&&IO.ch[i];
+  if(!x||x.v===undefined||!c||+c.high===+c.low)return 0;
+  return Math.max(0,Math.min(100,(x.v-c.low)/(c.high-c.low)*100));
+}
+function inputsCard(){
+  if(!S.io||!S.io.length)return "";
+  return '<div class="card"><h2>Board inputs</h2><div class="muted small mono">io</div><div class="values">'+S.io.map(function(x){return '<div class="val"><span>'+esc(x.n||x.k)+"</span><b>"+esc(inputText(x))+"</b></div>";}).join("")+"</div></div>";
+}
+
+/* ---------- dashboard ---------- */
+function dashboard(){
+  if(!S)return "Loading...";
+  var s=S.sys,on=S.modbus.filter(function(m){return m.enabled;}),up=on.filter(function(m){return m.online;}).length;
+  var ssid=esc(s.wifi_ssid)+(s.rssi?" ("+s.rssi+" dBm, "+quality(s.rssi)+")":"");
+  var h='<h1>Dashboard</h1><p class="sub">Updates every 3 seconds. Device values change at each telemetry reading.</p>';
+  h+='<div class="stats"><div class="card"><span>MQTT</span><b>'+(s.mqtt?"Connected":"Disconnected")+'</b></div><div class="card"><span>Devices online</span><b>'+up+" of "+on.length+'</b></div><div class="card"><span>Last telemetry seq</span><b>'+s.seq+"</b></div></div>";
+  var link=s.stm_age<0?"no reply from STM32":s.epoch?"last reading "+new Date(s.epoch*1000).toLocaleTimeString():"connected, waiting for a reading";
+  h+='<div class="path"><div class="node '+(hasData()&&up<on.length?"w":"")+'"><b>Devices</b><span class="muted small">'+(hasData()?up+" of "+on.length+" online":"waiting for first reading")+'</span></div><div class="arrow">&rarr;</div>'+
+     '<div class="node '+(s.stm_age<0?"b":hasData()?"":"w")+'"><b>Logger (STM32)</b><span class="muted small">'+link+'</span></div><div class="arrow">&rarr;</div>'+
+     '<div class="node '+(s.rssi?"":"w")+'"><b>Gateway (ESP32)</b><span class="muted small">'+esc(s.wifi_ssid)+'</span></div><div class="arrow">&rarr;</div>'+
+     '<div class="node '+(s.mqtt?"":"b")+'"><b>MQTT broker</b><span class="muted small">'+(s.mqtt?"Connected":"Disconnected")+"</span></div></div>";
+  h+='<div class="card"><h2>System status</h2><table class="status"><tbody>'+
+    [["Firmware version",esc(s.fw)],["Board ID",esc(s.board_id)],["Wi-Fi network (SSID)",ssid],["Device IP address","<b>"+esc(s.ip)+"</b>"],["MQTT broker",esc(s.mqtt_srv)],
+     ["MQTT connection",s.mqtt?pill("ok","CONNECTED"):pill("bad","DISCONNECTED")],["Last telemetry seq",s.seq]]
+    .map(function(r){return "<tr><td>"+r[0]+"</td><td>"+r[1]+"</td></tr>";}).join("")+"</tbody></table></div>";
+  h+='<div class="card"><h2>Relay control</h2><table><thead><tr><th>Channel</th><th>Pin</th><th>Status</th><th>Switch</th></tr></thead><tbody>'+
+    [1,2].map(function(n){var v=S.relays["r"+n]==1;return "<tr><td>Relay "+n+'</td><td class="mono">'+(n===1?"PA7":"PC0")+"</td><td>"+pill(v?"ok":"off",v?"ON":"OFF")+'</td><td><button class="switch '+(v?"on":"")+'" role="switch" aria-checked="'+v+'" aria-label="Relay '+n+'" data-relay="'+n+'"></button></td></tr>';}).join("")+"</tbody></table></div>";
+  h+='<div class="grid">'+inputsCard()+S.modbus.map(function(m,i){
+    if(!m.enabled&&!m.name)return "";             /* empty device slot */
+    var list=m.online?m.metrics.slice(0,8):[];
+    return '<div class="card"><div class="row"><h2>'+esc(m.name)+"</h2>"+devState(i)+'</div><div class="muted small mono">'+esc(m.key)+"</div>"+
+      (list.length?'<div class="values">'+list.map(function(x){return '<div class="val"><span>'+esc(x.k)+"</span><b>"+esc(x.v)+"</b></div>";}).join("")+"</div>":'<p class="muted">'+(!m.enabled?"Disabled on the Devices page.":"No data.")+"</p>")+"</div>";
+  }).join("")+"</div>";
+  return h;
+}
+
+/* ---------- devices ---------- */
+/* The logger has a fixed table of device slots; only the used ones are shown. */
+function used(d){return !!(+d.en||d.pts.length||d.name);}
+function pointTotal(){return M.devices.reduce(function(n,x){return n+x.pts.length;},0);}
+function newPoint(n){return [1,1,"point_"+n,"New point","",3,0,1,0,1,0,0,0,0,0,-1,-1,-1];}
+function emptyDevice(){return {en:0,tpl:"custom",name:"",key:"",slave:1,ch:0,baud:9600,fmt:0,poll:5000,retry:15000,pts:[]};}
+/* Payload device keys must differ, e.g. when two meters use the same template. */
+function uniqueKey(key,at){
+  var k=key,n=2;
+  while(M.devices.some(function(x,i){return i!==at&&used(x)&&x.key===k;})){var end="_"+n++;k=key.slice(0,12-end.length)+end;}
+  return k;
+}
+function addDevice(){
+  var i=M.devices.findIndex(function(x){return !used(x);});
+  if(i<0||pointTotal()>=M.total)return;
+  var d=emptyDevice();
+  d.en=1;d.name="Device "+(i+1);d.key=uniqueKey("dev_"+(i+1),i);d.pts=[newPoint(1)];
+  while(M.devices.some(function(x){return used(x)&&+x.ch===0&&+x.slave===d.slave;}))d.slave++;
+  M.devices[i]=d;dev=i;testHex=null;testOut="";dirty=true;render();
+}
+function removeDevice(){
+  var d=M.devices[dev];
+  if(!confirm('Remove "'+(d.name||d.key)+'" and its '+d.pts.length+" points? Nothing changes on the logger until you save."))return;
+  M.devices[dev]=emptyDevice();testHex=null;testOut="";dirty=true;render();
+}
+function loadTemplate(n){
+  var o=M.devices[dev];
+  if(pointTotal()-o.pts.length+n.pts.length>M.total){alert("This template has "+n.pts.length+" points. The logger holds at most "+M.total+" points in total.");return;}
+  n.ch=o.ch;n.en=o.en;n.key=uniqueKey(n.key,dev);
+  if(M.devices.some(function(x,i){return i!==dev&&used(x)&&x.name===n.name;}))n.name=n.name.slice(0,21)+" "+(dev+1);
+  M.devices[dev]=n;dirty=true;render();
+}
+/* ---------- templates ---------- */
+/* An uploaded template is a readable JSON file. The page converts it to and from
+ * the compact device form; the gateway only keeps the files. */
+var BUILTIN=[["goodwe","GoodWe GW10KT-DT"],["larkin","Larkin power meter"],["sungrow","Sungrow inverter"],["custom","Custom device"]];
+var SERIAL=["8N1","8N2","8E1"],BAUDS=[1200,2400,4800,9600,19200,38400,57600,115200];
+var TPL=null,tplSel=null,tplFor=-1,tplMsg="";   /* uploaded list, chosen entry, device it was chosen for, message */
+/* Stored with a device so its list entry is shown again (19 characters at most). */
+function tplTag(name){return "u:"+name.slice(0,17);}
+function tplChoice(d){
+  if(tplFor!==dev){tplSel=null;tplMsg="";tplFor=dev;}
+  if(tplSel!==null)return tplSel;
+  var t=(TPL||[]).find(function(x){return tplTag(x.name)===d.tpl;});
+  if(t)return "#"+t.id;
+  return BUILTIN.some(function(x){return x[0]===d.tpl;})?d.tpl:"custom";
+}
+function num(v){return Number(Number(v).toPrecision(7));}
+function toTemplate(d){
+  var keys=d.pts.map(function(p){return p[2];});
+  /* A source is named by its key, or by its position when the key is not unique. */
+  function ref(i){var k=keys[i];return k&&keys.indexOf(k)===keys.lastIndexOf(k)?k:i+1;}
+  return {type:"ress-modbus-template",version:1,name:d.name,key:d.key,slave_id:+d.slave,baud:+d.baud,serial:SERIAL[d.fmt],poll_ms:+d.poll,retry_ms:+d.retry,
+    points:d.pts.map(function(p){
+      var o={key:p[2],label:p[3],unit:p[4],function:+p[5],address:+p[6],registers:+p[7],type:M.types[p[8]],scale:num(p[9]),offset:num(p[10]),decimals:+p[11]};
+      if(+p[12])o.calc=M.calc[p[12]];
+      if(+p[13])o.aux_address=+p[13];
+      if(+p[14])o.param=+p[14];
+      var src=p.slice(15,18).map(Number);
+      while(src.length&&src[src.length-1]<0)src.pop();
+      if(src.length)o.sources=src.map(function(i){return i<0?null:ref(i);});
+      if(!+p[0])o.use=false;
+      if(!+p[1])o.publish=false;
+      return o;
+    })};
+}
+/* Checks a template and returns it as a device. Throws with the reason. */
+function fromTemplate(t){
+  function need(ok,what){if(!ok)throw new Error(what);}
+  function whole(v,lo,hi){return Number.isInteger(v)&&v>=lo&&v<=hi;}
+  function text(v,max){return typeof v==="string"&&v.length<=max;}
+  var KEY=/^[a-z][a-z0-9_]{0,11}$/;
+  need(t&&t.type==="ress-modbus-template","This is not a RESS template file.");
+  need(t.version===1,"This template was made by a newer version.");
+  need(text(t.name,24)&&t.name.trim(),'"name" must have 1 to 24 characters.');
+  need(KEY.test(t.key),'"key" must be 1 to 12 characters: a-z, 0-9 and _, starting with a letter.');
+  need(whole(t.slave_id,1,247),'"slave_id" must be 1 to 247.');
+  need(BAUDS.indexOf(t.baud)>=0,'"baud" must be one of '+BAUDS.join(", ")+".");
+  need(SERIAL.indexOf(t.serial)>=0,'"serial" must be 8N1, 8N2 or 8E1.');
+  need(whole(t.poll_ms,100,86400000)&&whole(t.retry_ms,100,86400000),'"poll_ms" and "retry_ms" must be at least 100.');
+  var list=t.points;
+  need(Array.isArray(list)&&list.length>0&&list.length<=M.max,"A template needs 1 to "+M.max+" points.");
+  var keys=list.map(function(p){return p&&p.key;});
+  var pts=list.map(function(p,n){
+    var at="Point "+(n+1)+": ";
+    need(p&&typeof p==="object",at+"not a point.");
+    var use=p.use!==false,publish=p.publish!==false,key=p.key||"",label=p.label||"",unit=p.unit||"";
+    var type=M.types.indexOf(p.type),calc=p.calc===undefined?0:M.calc.indexOf(p.calc);
+    var scale=p.scale===undefined?1:p.scale,offset=p.offset||0,decimals=p.decimals||0;
+    var aux=p.aux_address||0,param=p.param||0,src=p.sources||[];
+    need(text(key,12)&&(!publish||KEY.test(key)),at+'check "key".');
+    need(text(label,24)&&text(unit,8),at+'"label" (24) or "unit" (8) is too long.');
+    need([0,3,4].indexOf(p.function)>=0,at+'"function" must be 3, 4 or 0 (calculated).');
+    need(whole(p.address,0,65535)&&whole(p.registers,0,64),at+'check "address" and "registers".');
+    need(type>=0,at+'unknown "type". Use one of: '+M.types.join(", ")+".");
+    need(calc>=0,at+'unknown "calc". Use one of: '+M.calc.join(", ")+".");
+    need(Number.isFinite(scale)&&Number.isFinite(offset)&&whole(decimals,0,6),at+'check "scale", "offset" and "decimals".');
+    need(whole(aux,0,65535)&&whole(param,-1,15),at+'check "aux_address" and "param".');
+    need(Array.isArray(src)&&src.length<=3,at+'check "sources".');
+    var from=[0,1,2].map(function(k){
+      var v=src[k];
+      if(v===undefined||v===null)return -1;
+      var i=typeof v==="number"?v-1:keys.indexOf(v);
+      need(whole(i,0,list.length-1),at+'unknown source "'+v+'".');
+      return i;
+    });
+    return [use?1:0,publish?1:0,key,label,unit,p.function,p.address,p.registers,type,scale,offset,decimals,calc,aux,param].concat(from);
+  });
+  return {en:1,tpl:tplTag(t.name),name:t.name,key:t.key,slave:t.slave_id,ch:0,baud:t.baud,fmt:SERIAL.indexOf(t.serial),poll:t.poll_ms,retry:t.retry_ms,pts:pts};
+}
+/* One point per line, so the file is easy to read and edit. */
+function templateText(t){
+  var head=Object.assign({},t);delete head.points;
+  return JSON.stringify(head,null,2).slice(0,-2)+',\n  "points": [\n    '+t.points.map(function(p){return JSON.stringify(p);}).join(",\n    ")+"\n  ]\n}\n";
+}
+function downloadTemplate(){
+  var d=M.devices[dev],t=toTemplate(d);
+  try{fromTemplate(t);}catch(e){alert("Cannot download this device as a template.\n"+e.message);return;}
+  var a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([templateText(t)],{type:"application/json"}));
+  a.download=d.name.trim().replace(/[^A-Za-z0-9._-]+/g,"_")+".json";
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(function(){URL.revokeObjectURL(a.href);},1000);
+}
+function uploadTemplate(file){
+  file.text().then(function(s){
+    var data;
+    try{data=JSON.parse(s.replace(/^﻿/,""));}catch(e){throw new Error("The file is not valid JSON.\n"+e.message);}
+    var t=toTemplate(fromTemplate(data));   /* checked, and reduced to the known fields */
+    if(TPL.some(function(x){return x.name===t.name;})&&!confirm('Replace the uploaded template "'+t.name+'"?'))return;
+    return api("/api/templates",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(t)})
+    .then(function(r){return r.json();}).then(function(saved){
+      return json("/api/templates").then(function(l){
+        TPL=l.list;tplSel="#"+saved.id;tplFor=dev;tplMsg='"'+t.name+'" is in the list. Press Load template to use it.';render();
+      });
+    });
+  }).catch(fail);
+}
+function deleteTemplate(){
+  var id=$("tpl").value.slice(1),t=TPL.find(function(x){return String(x.id)===id;});
+  if(!t||!confirm('Delete the uploaded template "'+t.name+'"? Devices keep their points.'))return;
+  api("/api/templates/delete",form({id:id})).then(function(){
+    TPL=TPL.filter(function(x){return x!==t;});tplSel=null;tplMsg="Template deleted.";render();
+  }).catch(fail);
+}
+function templateRows(d){
+  var choice=tplChoice(d);
+  var list=BUILTIN.concat((TPL||[]).map(function(x){return ["#"+x.id,x.name+" (uploaded)"];}));
+  return '<div class="row" style="justify-content:flex-start;align-items:flex-end;margin-top:14px">'+select("Template (device model)",list,choice,'id="tpl"')+
+    '<button data-load="1">Load template</button><button class="danger" id="tpldel" data-tpldel="1"'+(choice.charAt(0)==="#"?"":" hidden")+">Delete template</button></div>"+
+    '<div class="row" style="justify-content:flex-start;margin-top:10px"><button data-tpldown="1">Download template</button><button data-tplup="1">Upload template</button><input type="file" id="tplfile" accept=".json" style="display:none"><span class="small" id="tplmsg">'+esc(tplMsg)+"</span></div>"+
+    '<div class="note">A <b>template</b> is a ready-made point list for one device model. <b>Load</b> replaces the points below; nothing changes on the logger until you save. <b>Download</b> saves this device\'s Modbus settings as a file. <b>Upload</b> adds such a file to the list.</div>';
+}
+function devicesPage(){
+  if(!M){
+    Promise.all([json("/api/modbus"),json("/api/templates").catch(function(){return {list:[]};})])
+    .then(function(r){M=r[0];TPL=r[1].list;render();}).catch(fail);
+    return "Loading...";
+  }
+  var list=M.devices.map(function(x,i){return i;}).filter(function(i){return used(M.devices[i]);});
+  if(list.indexOf(dev)<0)dev=list.length?list[0]:0;
+  var d=M.devices[dev],total=pointTotal(),full=total>=M.total;
+  var h='<h1>Devices</h1><p class="sub">'+list.length+" of "+M.devices.length+" devices &middot; "+total+" of "+M.total+" points &middot; configuration revision "+M.rev+" &middot; read-only Modbus RTU FC03/FC04</p>";
+  h+='<div class="tabs">'+list.map(function(i){var x=M.devices[i];return '<button class="'+(i===dev?"on":"")+'" data-dev="'+i+'">'+esc(x.name||("Device "+(i+1)))+' <span class="muted">'+x.pts.length+"</span></button>";}).join("")+
+    '<button class="primary" data-newdev="1"'+(list.length>=M.devices.length||full?" disabled":"")+">+ Add device</button></div>";
+  if(!list.length)return h+(dirty?saveBar():"");
+  h+='<div class="card"><div class="row"><h2>Connection <span id="dstate">'+devState(dev)+'</span></h2><span class="row"><label><input type="checkbox" data-k="en"'+(+d.en?" checked":"")+'>Enabled</label><button class="danger" data-rmdev="1">Remove device</button></span></div><div class="fields">'+
+    field("Display name",d.name,'maxlength="24" data-k="name"')+field("Payload device key",d.key,'maxlength="12" data-k="key"')+
+    select("RS485 port",[[0,"RS485-1"],[1,"RS485-2"],[2,"RS485-3"]],d.ch,'data-k="ch"')+field("Slave ID",d.slave,'type="number" min="1" max="247" data-k="slave"')+
+    select("Baud",[1200,2400,4800,9600,19200,38400,57600,115200],d.baud,'data-k="baud"')+select("Serial format",[[0,"8N1"],[1,"8N2"],[2,"8E1"]],d.fmt,'data-k="fmt"')+
+    field("Poll interval (ms)",d.poll,'type="number" min="100" data-k="poll"')+field("Offline retry (ms)",d.retry,'type="number" min="100" data-k="retry"')+"</div>"+
+    templateRows(d)+"</div>";
+  h+='<div class="card"><div class="row"><h2>Points ('+d.pts.length+" of "+M.max+')</h2><button class="primary" data-add="1"'+(d.pts.length>=M.max||full?" disabled":"")+">+ Add point</button></div><table><thead><tr><th>Use</th><th>Name</th><th class=\"hide-s\">Register</th><th class=\"hide-s\">Type</th><th>Last value</th><th></th></tr></thead><tbody>"+
+    d.pts.map(function(p,i){
+      var calc=DERIVED.indexOf(+p[12])>=0;
+      return '<tr><td><input type="checkbox" data-use="'+i+'"'+(+p[0]?" checked":"")+' aria-label="Use point"></td><td>'+esc(p[3]||p[2])+'<div class="muted small mono">'+esc(p[2])+'</div></td><td class="hide-s mono">'+(calc?"calculated":"FC0"+p[5]+" @ "+p[6])+'</td><td class="hide-s">'+esc(calc?M.calc[p[12]]:M.types[p[8]])+'</td><td data-v="'+esc(p[2])+'" data-u="'+esc(p[4])+'">'+esc(withUnit(dev,p[2],p[4]))+'</td><td class="act"><button data-edit="'+i+'">Edit</button> <button class="danger" data-del="'+i+'">Delete</button></td></tr>';
+    }).join("")+"</tbody></table></div>";
+  h+='<div class="card"><h2>Test a request</h2><p class="muted small">Reads once from this device\'s RS485 port with the settings above (saved or not). Functions 01 to 04 only; the CRC is added for you.</p><div class="row" style="flex-wrap:nowrap"><input id="hex" class="mono" maxlength="23" aria-label="Request bytes" value="'+esc(testHex===null?defaultHex(d):testHex)+'" style="margin:0"><button data-test="1">Send</button></div><div class="small mono" id="hexout">'+testOut+"</div></div>";
+  return h+(dirty?saveBar():"");
+}
+
+/* ---------- board inputs ---------- */
+/* The logger's own terminals. Saved on their own, not with the Modbus table. */
+function ioAttr(i,f){return 'data-io="'+i+'" data-f="'+f+'" ';}
+function ioField(i,f,label,attr){return field(label,IO.ch[i][f],ioAttr(i,f)+(attr||""));}
+function ioSelect(i,f,label,list){return select(label,list,IO.ch[i][f],ioAttr(i,f));}
+/* The inputs are part of the board, so they are always shown and cannot be removed.
+ * Analog (green, with a meter) and digital (blue, ON/OFF or count) look different. */
+function inputCard(i){
+  var c=IO.ch[i],analog=i<4,mode=+c.mode,num='type="number" step="any"';
+  var h='<div class="card io '+(analog?"an":"dg")+'"><div class="row"><h2>'+IO_TAB[i]+(mode&&c.label?' <span class="muted small">'+esc(c.label)+"</span>":"")+'</h2><span class="muted small mono">'+IO_WIRE[i]+"</span></div>";
+  if(mode){
+    h+='<b class="big" data-iov="'+i+'">'+esc(inputValue(i))+"</b>";
+    if(analog)h+='<div class="meter"><i data-iom="'+i+'" style="width:'+inputPct(i)+'%"></i></div><div class="row small muted"><span>'+esc(c.low)+'</span><span>'+esc(c.high)+" "+esc(c.unit)+"</span></div>";
+  }
+  h+='<div class="fields">'+ioSelect(i,"mode","Mode",analog?[[0,"Off"],[1,"0-10 V"],[2,"4-20 mA"]]:[[0,"Off"],[1,"On / off"],[2,"Pulse counter"]]);
+  if(mode){
+    h+=ioField(i,"key","MQTT key",'maxlength="12"')+ioField(i,"label","Label",'maxlength="24"');
+    if(!analog)h+=ioSelect(i,"invert","Active when",[[0,"Signal applied"],[1,"No signal"]]);
+    if(analog||mode===2)h+=ioField(i,"unit","Unit",'maxlength="8"')+ioField(i,"dec","Decimals",'type="number" min="0" max="'+(analog?4:3)+'"');
+    if(analog)h+=ioField(i,"low",mode===2?"Value at 4 mA":"Value at 0 V",num)+ioField(i,"high",mode===2?"Value at 20 mA":"Value at 10 V",num);
+    if(analog&&mode===2)h+=ioField(i,"param","Shunt resistor (ohm)",num);
+    if(!analog&&mode===2)h+=ioField(i,"param","Pulses per unit",num);
+  }
+  h+="</div>";
+  if(!analog&&mode===2)h+='<div class="row" style="justify-content:flex-start;margin-top:10px"><input id="set'+i+'" type="number" min="0" step="any" placeholder="New total" aria-label="New total" style="width:150px;margin:0"><button data-ioset="'+i+'">Set counter</button></div>';
+  if(analog&&mode===2)h+='<p class="small muted">Needs a shunt from the terminal to GND (none on the board). No value below 3.6 mA or above 21 mA.</p>';
+  if(!analog&&mode===2)h+='<p class="small muted">Misses pulses while the logger is off. Up to 25 pulses per second.</p>';
+  return h+"</div>";
+}
+/* Own page: the inputs are fixed on the board, so they are not mixed with the Modbus devices. */
+var ioTried=false;
+function inputsPage(){
+  if(!IO){
+    if(!ioTried){ioTried=true;json("/api/io").then(function(j){IO=j;render();}).catch(function(){ioTried=false;IO=false;render();});}
+    return IO===false?'<h1>Analog-Digital</h1><p class="muted">The input settings are not available. Is the gateway firmware up to date?</p>':"Loading...";
+  }
+  return '<h1>Analog-Digital</h1><p class="sub">The inputs of the board. Published as device <span class="mono">io</span>.</p>'+inputsSection();
+}
+function inputsSection(){
+  if(!IO)return "";
+  var cards=function(from,to){var o="";for(var i=from;i<to;i++)o+=inputCard(i);return o;};
+  return '<div class="grp an">Analog inputs &middot; ADS1115</div><div class="iogrid">'+cards(0,4)+"</div>"+
+    '<div class="grp dg">Digital inputs &middot; isolated</div><div class="iogrid">'+cards(4,6)+"</div>"+
+    '<p><button class="primary" data-iosave="1">Save inputs</button> <span class="small muted">Saves all six inputs. No reboot.</span> <span class="small" id="iomsg">'+esc(ioMsg)+"</span></p>";
+}
+function ioNote(t){ioMsg=t;if($("iomsg"))$("iomsg").textContent=t;}
+function saveInputs(){
+  var body={ch:IO.ch.map(function(c){
+    var o=Object.assign({},c);
+    /* An empty box is refused, except on an input that is off. */
+    ["mode","invert","dec","low","high","param"].forEach(function(k){o[k]=o[k]===""?(+o.mode?null:0):Number(o[k]);});
+    return o;})};
+  ioNote("Saving...");
+  api("/api/io",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
+  .then(function(r){return r.json();}).then(function(j){ioDirty=false;ioMsg="Saved and applied";if(M)M.rev=j.rev;render();})
+  .catch(function(e){ioNote(e.message);});
+}
+function setCounter(n){
+  var v=$("set"+n).value;
+  if(ioDirty){alert("Save the inputs first.");return;}
+  if(v===""){alert("Type the new total first.");return;}
+  api("/api/io/counter",form({ch:n,value:v})).then(function(){ioNote("Counter set");setTimeout(poll,800);}).catch(fail);
+}
+
+/* ---------- test a request ---------- */
+function hexs(b){return b.map(function(x){return hex(x);}).join(" ");}
+function defaultHex(d){
+  var p=d.pts.find(function(x){return +x[5]===3||+x[5]===4;}),a=p?+p[6]:0;
+  return hexs([+d.slave&255,p?+p[5]:3,a>>8&255,a&255,0,p?+p[7]:1]);
+}
+function testShow(html){testOut=html;if($("hexout"))$("hexout").innerHTML=html;}
+function note(c,t){return "<p>"+pill(c,esc(t))+"</p>";}
+/* Turns the response bytes into register or bit values. */
+function explain(req,r){
+  var n=r.length,c=crc(r.slice(0,n-2));
+  if(n<5||c[0]!==r[n-2]||c[1]!==r[n-1])return note("bad","Damaged response (CRC). Check baud, serial format and wiring.");
+  if(r[0]!==req[0]||(r[1]&127)!==req[1])return note("bad","The response does not match the request.");
+  if(r[1]&128)return note("bad","Exception "+hex(r[2])+": "+({1:"illegal function",2:"illegal data address",3:"illegal data value",4:"device failure",6:"device busy"}[r[2]]||"unknown"));
+  var data=r.slice(3,3+r[2]),addr=req[2]*256+req[3],qty=req[4]*256+req[5],h=note("ok","Good response");
+  if(req[1]<3){
+    var bits=[];for(var i=0;i<qty;i++)bits.push("<tr><td>"+(addr+i)+"</td><td>"+(data[i>>3]>>(i&7)&1)+"</td></tr>");
+    return h+"<table><thead><tr><th>Address</th><th>Bit</th></tr></thead><tbody>"+bits.join("")+"</tbody></table>";
+  }
+  var rows="";
+  for(var j=0;j+1<data.length;j+=2){
+    var u=data[j]*256+data[j+1];
+    rows+="<tr><td>"+(addr+j/2)+"</td><td>"+hex(data[j])+" "+hex(data[j+1])+"</td><td>"+u+"</td><td>"+(u>32767?u-65536:u)+"</td></tr>";
+  }
+  return h+"<table><thead><tr><th>Address</th><th>Hex</th><th>Unsigned</th><th>Signed</th></tr></thead><tbody>"+rows+"</tbody></table>";
+}
+function runTest(button){
+  var d=M.devices[dev],at=dev,raw=$("hex").value.replace(/\s+/g,""),b=[];
+  testHex=$("hex").value;
+  if(!/^[0-9a-f]{12}$/i.test(raw)){testShow(note("warn","Type 6 bytes: slave, function, address (2 bytes), count (2 bytes)."));return;}
+  for(var i=0;i<12;i+=2)b.push(parseInt(raw.substr(i,2),16));
+  var qty=b[4]*256+b[5];
+  if(b[0]<1||b[0]>247){testShow(note("warn","The slave ID must be 1 to 247."));return;}
+  if(b[1]<1||b[1]>4){testShow(note("warn","Only read functions 01 to 04 can be tested."));return;}
+  if(qty<1||qty>64){testShow(note("warn","The count must be 1 to 64."));return;}
+  var sent="<p>TX: "+hexs(b.concat(crc(b)))+"</p>";
+  button.disabled=true;testShow(sent+"<p>Waiting...</p>");
+  api("/api/modbus/test",form({ch:d.ch,baud:d.baud,fmt:d.fmt,hex:hexs(b)})).then(function(r){return r.json();})
+  .then(function(j){
+    var r=(j.rx.match(/../g)||[]).map(function(x){return parseInt(x,16);});
+    if(dev===at)testShow(sent+"<p>RX: "+hexs(r)+"</p>"+explain(b,r));
+  })
+  .catch(function(e){if(dev===at)testShow(sent+note("bad",e.message));})
+  .finally(function(){button.disabled=false;});
+}
+function saveBar(){return '<div class="save row" id="savebar"><span id="savemsg">Unsaved device changes</span><span><button data-discard="1">Discard</button> <button class="primary" data-save="1">Validate, save and apply</button></span></div>';}
+function touched(){dirty=true;if(page()==="devices"&&!$("savebar"))$("view").insertAdjacentHTML("beforeend",saveBar());}
+
+/* point editor: a property sheet, like a SCADA tag configuration */
+function prop(label,html){return '<div class="prop"><span>'+label+"</span><div>"+html+"</div></div>";}
+function pin(i,attr){return '<input data-p="'+i+'" value="'+esc(draft[i])+'" '+(attr||"")+">";}
+function psel(i,list){return '<select data-p="'+i+'">'+opts(list,draft[i])+"</select>";}
+function pbox(i){return '<input type="checkbox" data-p="'+i+'"'+(+draft[i]?" checked":"")+">";}
+function frame(){
+  if(DERIVED.indexOf(+draft[12])>=0)return "Calculated from other points; nothing is read.";
+  var a=+draft[6]||0,f=[+M.devices[dev].slave,+draft[5],a>>8&255,a&255,0,+draft[7]||0];
+  return "Request: "+f.concat(crc(f)).map(function(b){return hex(b&255);}).join(" ");
+}
+function drawer(){
+  if(edit===null){$("drawer").innerHTML="";return;}
+  var d=M.devices[dev],src=[[-1,"-"]];
+  d.pts.forEach(function(p,i){if(i!==edit)src.push([i,p[2]]);});
+  $("drawer").innerHTML='<div class="shade" data-close="1"></div><div class="drawer" role="dialog" aria-label="Point configuration"><div class="dhead"><div><small>Tag configuration &middot; '+esc(d.key)+'</small><span class="mono">'+esc(draft[2])+'</span></div><span class="mono">'+esc(lastValue(dev,draft[2]))+" "+esc(draft[4])+'</span></div><div class="dbody"><div class="small muted mono" id="frame">'+esc(frame())+"</div>"+
+    "<fieldset><legend>1 Identification</legend>"+prop("Label",pin(3,'maxlength="24"'))+prop("MQTT key",pin(2,'maxlength="12"'))+prop("Unit",pin(4,'maxlength="8"'))+prop("Publish to MQTT",pbox(1))+"</fieldset>"+
+    "<fieldset><legend>2 Modbus source</legend>"+prop("Function code",psel(5,[[3,"03"],[4,"04"],[0,"none (calculated)"]]))+prop("Address (0-based)",pin(6,'type="number" min="0" max="65535"'))+prop("Register count",pin(7,'type="number" min="0" max="64"'))+prop("Data type",psel(8,numbered(M.types)))+"</fieldset>"+
+    "<fieldset><legend>3 Scaling</legend>"+prop("Scale",pin(9))+prop("Offset",pin(10))+prop("Decimals",pin(11,'type="number" min="0" max="6"'))+"</fieldset>"+
+    "<fieldset><legend>4 Calculation</legend>"+prop("Transform",psel(12,numbered(M.calc)))+prop("Aux register",pin(13,'type="number" min="0" max="65535"'))+prop("Parameter / bit",pin(14,'type="number" min="-1" max="15"'))+prop("Source A",psel(15,src))+prop("Source B",psel(16,src))+prop("Source C",psel(17,src))+"</fieldset>"+
+    '</div><div class="dfoot"><button class="danger" data-del="'+edit+'">Delete point</button><button data-close="1">Cancel</button><button class="primary" data-apply="1">Apply</button></div></div>';
+}
+function regsFor(t){t=+t;if(t===8)return +draft[7]||1;if(t>=19&&t<=21)return 4;return (t>=2&&t<=7)||(t>=9&&t<=14)?2:1;}
+function closeEditor(keep){
+  if(!keep&&isNew&&edit!==null)M.devices[dev].pts.splice(edit,1);
+  edit=null;isNew=false;
+}
+function applyPoint(){
+  var p=draft.slice(),pts=M.devices[dev].pts;
+  for(var i=5;i<18;i++){p[i]=Number(p[i]);if(!isFinite(p[i])){alert("A numeric field does not contain a number.");return;}}
+  if(+p[1]&&!p[2]){alert("A published point needs an MQTT key.");return;}
+  if(pts.some(function(x,j){return j!==edit&&+x[1]&&+p[1]&&x[2]===p[2];})){alert("The MQTT key must be unique within the device.");return;}
+  pts[edit]=p;closeEditor(true);dirty=true;render();
+}
+function deletePoint(i){
+  var pts=M.devices[dev].pts;
+  var user=pts.find(function(x,j){return j!==i&&DERIVED.indexOf(+x[12])>=0&&x.slice(15,+x[12]===5?18:17).some(function(s){return +s===i;});});
+  if(user){alert('"'+pts[i][2]+'" is used to calculate "'+user[2]+'". Change or delete that point first.');return;}
+  if(!confirm('Delete point "'+pts[i][2]+'"?'))return;
+  pts.splice(i,1);
+  pts.forEach(function(x){for(var k=15;k<18;k++){if(+x[k]===i)x[k]=-1;else if(+x[k]>i)x[k]=x[k]-1;}});
+  edit=null;isNew=false;dirty=true;render();
+}
+function save(){
+  var body={devices:M.devices.map(function(d){
+    var o=Object.assign({},d);
+    ["slave","ch","baud","fmt","poll","retry"].forEach(function(k){o[k]=Number(o[k]);});
+    o.en=o.en?1:0;return o;})};
+  $("savemsg").textContent="Saving...";
+  api("/modbus",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
+  .then(function(){dirty=false;M=null;render();})
+  .catch(function(e){if($("savemsg"))$("savemsg").innerHTML='<span class="pill bad">'+esc(e.message)+"</span>";});
+}
+
+/* ---------- settings ---------- */
+function pwd(label,name,isSet){return "<label>"+label+'<div class="pwd"><input type="password" name="'+name+'" maxlength="63" placeholder="'+(isSet?"leave empty to keep current":"not set")+'"><button type="button" data-show="1">Show</button></div></label>';}
+function settings(){
+  return '<h1>Settings</h1><p class="sub">Wi-Fi, MQTT and publishing.</p>'+
+  '<div class="stats"><div class="card"><span>Device IP</span><b>'+esc(C.ip)+'</b></div><div class="card"><span>Wi-Fi signal</span><b>'+(C.rssi?C.rssi+" dBm":"N/A")+"</b>"+(C.rssi?'<span class="small">'+quality(C.rssi)+"</span>":"")+'</div><div class="card"><span>Current mode</span><b style="font-size:16px">'+esc(C.mode)+"</b></div></div>"+
+  '<div class="card"><div class="row"><h2>Wi-Fi settings</h2><button data-scan="1">Scan Wi-Fi</button></div><div id="scan"></div><div class="fields">'+field("Wi-Fi SSID",C.wifi_ssid,'name="wifi_ssid" id="ssid" maxlength="63" required')+pwd("Wi-Fi password","wifi_pass",C.wifi_pass_set)+"</div></div>"+
+  '<div class="card"><h2>MQTT broker settings</h2><div class="fields">'+field("Broker host / IP",C.mqtt_server,'name="mqtt_server" maxlength="127"')+field("Broker port",C.mqtt_port,'type="number" name="mqtt_port"')+field("Board ID (14 characters)",C.board_id,'name="board_id" maxlength="31"')+field("MQTT username",C.mqtt_user,'name="mqtt_user" maxlength="63"')+pwd("MQTT password","mqtt_pass",C.mqtt_pass_set)+"</div></div>"+
+  '<div class="card"><h2>Time zone</h2><div class="fields">'+select("Local time (CSV files, console and display)",ZONES.map(function(m){return [m,zone(m)];}),C.tz,'name="tz"')+'</div><p class="small muted">MQTT timestamps always stay UTC.</p></div>'+
+  '<div class="card"><h2>Transmission and topics</h2><div class="fields">'+field("Telemetry send interval (minutes)",C.send_interval,'type="number" min="1" max="60" name="send_interval"')+field("Telemetry topic",C.topic_telemetry,'name="topic_telemetry" maxlength="127"')+field("Status / LWT topic",C.topic_status,'name="topic_status" maxlength="127"')+field("Relay command topic",C.topic_cmd,'name="topic_cmd" maxlength="127"')+'</div><p><button class="primary" data-settings="1">Save and reboot</button></p></div>';
+}
+function scan(){
+  var box=$("scan");if(!box)return;
+  fetch("/api/wifi-scan").then(function(r){
+    if(r.status===202){box.textContent="Scanning...";setTimeout(scan,1000);return null;}
+    if(!r.ok)throw 0;return r.json();
+  }).then(function(n){
+    if(!n)return;
+    box.innerHTML=n.length?"<table><thead><tr><th>SSID</th><th>Signal</th><th>Lock</th><th></th></tr></thead><tbody>"+n.map(function(x){return "<tr><td><b>"+esc(x.ssid)+"</b></td><td>"+x.rssi+" dBm ("+quality(x.rssi)+")</td><td>"+(x.secure?"Yes":"No")+'</td><td class="act"><button data-ssid="'+esc(x.ssid)+'">Select</button></td></tr>';}).join("")+"</tbody></table>":"No Wi-Fi networks found.";
+  }).catch(function(){box.textContent="Wi-Fi scan failed. Try again.";});
+}
+function restarting(){
+  dirty=ioDirty=false;edit=null;S=null;C=null;
+  $("drawer").innerHTML="";
+  $("view").innerHTML="<h1>Restarting...</h1><p>The gateway is restarting. This page reloads in 10 seconds.</p>";
+  setTimeout(function(){location.reload();},10000);
+}
+function saveSettings(data){api("/settings",form(data)).then(restarting).catch(fail);}
+
+/* ---------- 4G / LTE ---------- */
+var LINKS=[[0,"Wi-Fi only (4G module off)"],[1,"Wi-Fi first, 4G as failover"],[2,"4G first, Wi-Fi as failover"],[3,"4G only"]];
+var AUTHS=[[0,"None"],[1,"PAP"],[2,"CHAP"]];
+var QUALITY=["No signal","Poor","Fair","Good","Excellent"];
+var REGS={0:"Not registered",1:"Registered (home)",2:"Searching",3:"Denied",4:"Unknown",5:"Registered (roaming)"};
+function lteBars(n){var h="";for(var i=1;i<=4;i++)h+="<i"+(i<=n?' class="on"':"")+"></i>";return '<span class="bars">'+h+"</span>";}
+function lteDbm(L){return L.rsrp!==undefined?L.rsrp+" dBm (RSRP)":L.rssi!==undefined?L.rssi+" dBm":"-";}
+function lteChip(){
+  var el=$("lte"),L=S&&S.lte;if(!el)return;
+  if(!L||L.st==="off"){el.hidden=true;return;}
+  el.hidden=false;
+  el.innerHTML=L.st==="ready"?"4G "+lteBars(L.bars)+esc(L.ok?(L.op||"online"):"no network"):L.st==="failed"?"4G error":"4G starting";
+}
+function lteLive(){
+  var L=S&&S.lte;
+  if(!L)return '<p class="muted">Waiting for the status...</p>';
+  if(L.st==="off")return "<p>"+pill("off","Module off")+'</p><p class="small muted">The 4G module is switched off in "Wi-Fi only" mode. Choose another mode and save.</p>';
+  if(L.st==="failed")return "<p>"+pill("bad","No answer from the module")+'</p><p class="small muted">Check the module power, the antenna and the SIM. The gateway tries again after 10 minutes.</p>';
+  if(L.st!=="ready")return "<p>"+pill("warn",L.st==="restarting"?"Restarting the module":"Module starting")+"</p>";
+  if(!L.read)return "<p>"+pill("warn","Reading the module")+"</p>";
+  return "<p>"+pill(L.ok?"ok":"warn",L.ok?"Registered":"Not registered")+"</p>"+
+  '<table class="status"><tbody>'+
+  "<tr><td>Signal</td><td>"+lteBars(L.bars)+"<b>"+QUALITY[L.bars]+"</b> &middot; "+lteDbm(L)+(L.rsrq!==undefined?" &middot; RSRQ "+L.rsrq+" dB":"")+"</td></tr>"+
+  "<tr><td>Operator</td><td>"+esc(L.op||"-")+"</td></tr>"+
+  "<tr><td>Network</td><td>"+esc((L.tech||"-")+(L.band?", "+L.band:""))+"</td></tr>"+
+  "<tr><td>Registration</td><td>"+esc(REGS[L.reg]||"-")+"</td></tr>"+
+  "<tr><td>SIM</td><td>"+esc(L.sim||"-")+(L.plmn?" &middot; network code "+esc(L.plmn):"")+"</td></tr>"+
+  "<tr><td>Module firmware</td><td class='mono'>"+esc(L.rev||"-")+"</td></tr></tbody></table>";
+}
+function lteNote(t){if($("ltemsg"))$("ltemsg").textContent=t;}
+function ltePage(){
+  return '<h1>4G / LTE</h1><p class="sub">EC200 module: link mode, signal and APN. Changes apply at once, without a restart.</p>'+
+  '<div class="card"><h2>Link mode</h2><div class="fields">'+select("Link for the MQTT data",LINKS,C.link_mode,'data-lte="link_mode"')+'</div><p class="small muted">Every mode except "Wi-Fi only" switches the 4G module on. The automatic change between the links is not built yet: for now MQTT still uses Wi-Fi.</p></div>'+
+  '<div class="card"><h2>Signal and network</h2><div id="ltelive">'+lteLive()+"</div></div>"+
+  '<div class="card"><h2>APN</h2><div class="fields">'+select("APN mode",[[1,"Auto"],[0,"Manual"]],+C.apn_auto?1:0,'data-lte="apn_auto"')+'</div>'+
+  '<p class="small muted">Auto: the APN the network gives, otherwise a built-in table by operator (Telkomsel: internet). Choose Manual for another card or a private APN.</p>'+
+  '<div id="apnman"'+(+C.apn_auto?" hidden":"")+'><div class="fields">'+field("APN",C.apn,'data-lte="apn" maxlength="47" placeholder="internet"')+field("APN user (optional)",C.apn_user,'data-lte="apn_user" maxlength="31"')+
+  '<label>APN password (optional)<div class="pwd"><input type="password" data-lte="apn_pass" maxlength="31" placeholder="'+(C.apn_pass_set?"leave empty to keep current":"not set")+'"><button type="button" data-show="1">Show</button></div></label>'+
+  select("Login type",AUTHS,C.apn_auth,'data-lte="apn_auth"')+"</div></div></div>"+
+  '<div class="save row"><span id="ltemsg" class="muted">No unsaved changes</span><button class="primary" data-ltesave="1">Save 4G settings</button></div>';
+}
+function saveLte(t){
+  var d={},oldUser=C.apn_user;
+  document.querySelectorAll("#view [data-lte]").forEach(function(el){d[el.dataset.lte]=el.value;});
+  t.disabled=true;lteNote("Saving...");
+  api("/api/lte",form(d)).then(function(){
+    C.link_mode=+d.link_mode;C.apn_auto=+d.apn_auto;C.apn=d.apn;C.apn_user=d.apn_user;C.apn_auth=+d.apn_auth;
+    if(d.apn_pass)C.apn_pass_set=true;else if(d.apn_user!==oldUser)C.apn_pass_set=false;
+    lteNote("Saved.");setTimeout(poll,1500);
+  }).catch(function(e){lteNote(e.message||"Save failed");}).finally(function(){t.disabled=false;});
+}
+
+/* ---------- system ---------- */
+function systemPage(){
+  return '<h1>System</h1><p class="sub">Board '+esc(C.board_id)+" &middot; firmware "+esc(C.fw)+"</p>"+
+  '<div class="card"><div class="row"><h2>Clock (NTP)</h2><button class="primary" data-ntp="1">Sync NTP to STM32</button></div><table class="status"><tbody><tr><td>NTP clock time</td><td class="mono" id="ntp">'+esc(S?S.sys.ntp:"-")+'</td></tr><tr><td>Browser local time</td><td class="mono" id="local">'+now()+'</td></tr></tbody></table><p class="small muted">Without internet, the button sends this browser\'s time instead.</p><span class="small" id="ntpmsg"></span></div>'+
+  '<div class="card"><h2>Upload firmware.bin</h2><p class="muted">Select a PlatformIO application image. It is written to the inactive OTA partition.</p><input type="file" id="fwfile" accept=".bin"><p><button class="primary" id="otabtn" data-ota="1">Upload and install</button></p><div class="meter"><i id="otabar"></i></div><b id="otamsg">Idle</b></div>'+
+  '<div class="card"><h2>Remote OTA through MQTT</h2><div class="fields">'+field("HTTPS OTA manifest URL",C.ota_manifest_url,'id="manifest" maxlength="383" placeholder="https://.../latest.json"')+'</div><p class="small muted">Used when an MQTT fwupdate command arrives. HTTP URLs are rejected.</p><p><button data-url="1">Save and reboot</button></p><p>Publish a non-retained message to <code>'+esc(C.topic_cmd)+'</code>:</p><pre>'+esc('{"cmd":"fwupdate","requestId":"ota-001","target":"'+C.board_id+'"}')+"</pre></div>"+
+  '<div class="card row"><span>Restart the gateway</span><button class="danger" data-reboot="1">Reboot system</button></div>';
+}
+function upload(){
+  var f=$("fwfile").files[0],m=$("otamsg"),b=$("otabtn");
+  if(!f){m.textContent="Select firmware.bin first.";return;}
+  if(!/\.bin$/i.test(f.name)){m.textContent="The selected file must end with .bin.";return;}
+  if(!confirm("Install "+f.name+" and reboot the gateway?"))return;
+  var d=new FormData(),x=new XMLHttpRequest();
+  d.append("firmware",f);
+  x.open("POST","/api/ota/upload?csrf="+encodeURIComponent(C.csrf));
+  b.disabled=true;m.textContent="Uploading...";
+  x.upload.onprogress=function(e){if(e.lengthComputable)$("otabar").style.width=Math.round(e.loaded*100/e.total)+"%";};
+  x.onload=function(){var r={};try{r=JSON.parse(x.responseText);}catch(e){}m.textContent=r.message||r.error||("HTTP "+x.status);if(x.status!==200)b.disabled=false;};
+  x.onerror=function(){m.textContent="Upload connection failed.";b.disabled=false;};
+  x.send(d);
+}
+
+/* ---------- shell ---------- */
+var PAGES={
+  dashboard:[dashboard,"Dashboard",'<path d="M4 18a8 8 0 1 1 16 0z"/><path d="M12 15l4-4"/>'],
+  devices:[devicesPage,"Devices",'<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>'],
+  inputs:[inputsPage,"Analog-Digital",'<path d="M3 12h4l2-6 4 12 2-6h6"/>'],
+  lte:[ltePage,"4G LTE",'<path d="M4 20v-4M9 20v-8M14 20V8M19 20V4"/>'],
+  settings:[settings,"Settings",'<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>'],
+  system:[systemPage,"System",'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>']
+};
+var PATHS={"/settings":"settings","/modbus":"devices","/update":"system"};
+function page(){var p=location.hash.slice(1);return PAGES[p]?p:PATHS[location.pathname]||"dashboard";}
+function render(){
+  if(!C)return;
+  var cur=page();
+  $("nav").innerHTML='<div class="logo">RL</div>'+Object.keys(PAGES).map(function(k){return '<a href="#'+k+'" class="'+(k===cur?"on":"")+(k==="settings"?" push":"")+'"><svg viewBox="0 0 24 24">'+PAGES[k][2]+"</svg>"+PAGES[k][1]+"</a>";}).join("");
+  $("title").textContent=PAGES[cur][1];
+  $("board").textContent=C.board_id;
+  $("view").innerHTML=PAGES[cur][0]();
+  drawer();
+}
+function fail(e){alert(e.message||"Request failed");}
+/* Live refresh touches only read-only parts, so typed input is never lost. */
+function poll(){
+  if(!C||document.hidden||busy||page()==="settings")return;
+  busy=true;
+  json("/api/status").then(function(s){
+    S=s;var p=page();lteChip();
+    if(p==="lte"){if($("ltelive"))$("ltelive").innerHTML=lteLive();}
+    else if(p==="dashboard")$("view").innerHTML=dashboard();
+    else if(p==="system"&&$("ntp"))$("ntp").textContent=s.sys.ntp;
+    else if(p==="inputs"&&IO){
+      document.querySelectorAll("[data-iov]").forEach(function(el){el.textContent=inputValue(+el.dataset.iov);});
+      document.querySelectorAll("[data-iom]").forEach(function(el){el.style.width=inputPct(+el.dataset.iom)+"%";});
+    }
+    else if(p==="devices"&&M){
+      if($("dstate"))$("dstate").innerHTML=devState(dev);
+      document.querySelectorAll("[data-v]").forEach(function(el){el.textContent=withUnit(dev,el.dataset.v,el.dataset.u);});
+    }
+  }).catch(function(){}).finally(function(){busy=false;});
+}
+function setTheme(t){document.documentElement.dataset.theme=t;$("theme").textContent=t==="dark"?"Light":"Dark";try{localStorage.setItem("theme",t);}catch(e){}}
+
+document.addEventListener("click",function(e){
+  var t=e.target.closest("button,[data-close]");if(!t)return;
+  var s=t.dataset;
+  if(t.id==="theme")setTheme(document.documentElement.dataset.theme==="dark"?"light":"dark");
+  else if(s.relay){t.disabled=true;api("/relay?ajax=1",form({ch:s.relay,st:t.classList.contains("on")?0:1})).then(function(){t.classList.toggle("on");setTimeout(poll,800);}).catch(function(){alert("Failed to send relay command");}).finally(function(){t.disabled=false;});}
+  else if(s.dev!==undefined){dev=+s.dev;testHex=null;testOut="";render();}
+  else if(s.test)runTest(t);
+  else if(s.load){
+    if(!confirm("Replace all points of this device with the template?"))return;
+    var v=$("tpl").value;
+    (v.charAt(0)==="#"?json("/api/templates/file?id="+v.slice(1)).then(fromTemplate):json("/api/modbus/template?name="+v)).then(loadTemplate).catch(fail);
+  }
+  else if(s.tpldown)downloadTemplate();
+  else if(s.tplup)$("tplfile").click();
+  else if(s.tpldel)deleteTemplate();
+  else if(s.newdev)addDevice();
+  else if(s.rmdev)removeDevice();
+  else if(s.add){var pts=M.devices[dev].pts;pts.push(newPoint(pts.length+1));edit=pts.length-1;draft=pts[edit].slice();isNew=true;touched();render();}
+  else if(s.edit!==undefined){edit=+s.edit;draft=M.devices[dev].pts[edit].slice();isNew=false;drawer();}
+  else if(s.del!==undefined)deletePoint(+s.del);
+  else if(s.apply)applyPoint();
+  else if(s.close){closeEditor(false);render();}
+  else if(s.save)save();
+  else if(s.iosave)saveInputs();
+  else if(s.ltesave)saveLte(t);
+  else if(s.ioset!==undefined)setCounter(+s.ioset);
+  else if(s.discard){if(confirm("Discard your changes?")){dirty=false;M=null;render();}}
+  else if(s.scan)scan();
+  else if(s.ssid!==undefined)$("ssid").value=s.ssid;
+  else if(s.show){var i=t.previousElementSibling;i.type=i.type==="password"?"text":"password";t.textContent=i.type==="password"?"Show":"Hide";}
+  else if(s.settings){
+    var data={},bad=null;
+    document.querySelectorAll("#view input[name],#view select[name]").forEach(function(el){data[el.name]=el.value;if(!el.checkValidity())bad=el;});
+    if(bad)bad.reportValidity();else saveSettings(data);
+  }
+  else if(s.url)saveSettings({ota_manifest_url:$("manifest").value});
+  else if(s.reboot){if(confirm("Reboot the gateway?"))api("/restart",{method:"POST"}).then(restarting).catch(fail);}
+  else if(s.ota)upload();
+  else if(s.ntp){
+    t.disabled=true;$("ntpmsg").textContent="Synchronizing...";
+    json2("/api/ntp-sync?epoch="+Math.floor(Date.now()/1000)).then(function(r){if($("ntpmsg"))$("ntpmsg").textContent=r.message||r.error||"Sync failed";}).finally(function(){t.disabled=false;});
+  }
+});
+function json2(url){return fetch(url,{method:"POST"}).then(function(r){return r.json();}).catch(function(){return {error:"Connection error"};});}
+document.addEventListener("input",function(e){
+  var el=e.target,v=el.type==="checkbox"?(el.checked?1:0):el.value;
+  if(el.dataset.lte==="apn_auto"){$("apnman").hidden=el.value==="1";lteNote("Unsaved changes");}
+  else if(el.dataset.lte){lteNote("Unsaved changes");}
+  else if(el.id==="hex")testHex=v;
+  else if(el.id==="tpl"){tplSel=v;tplMsg="";$("tplmsg").textContent="";$("tpldel").hidden=v.charAt(0)!=="#";}
+  else if(el.dataset.p!==undefined){
+    var i=+el.dataset.p;draft[i]=v;
+    if(i===8)draft[7]=regsFor(v);
+    if(i===12){if(DERIVED.indexOf(+v)>=0){draft[5]=0;draft[7]=0;}else if(!+draft[5]){draft[5]=3;draft[7]=regsFor(draft[8]);}}
+    if(i===8||i===12)drawer();else $("frame").textContent=frame();
+  }
+  else if(el.dataset.io!==undefined){
+    IO.ch[el.dataset.io][el.dataset.f]=el.value;ioDirty=true;ioNote("Unsaved changes");
+    if(el.dataset.f==="mode")render();
+  }
+  else if(el.dataset.k){M.devices[dev][el.dataset.k]=el.dataset.k==="en"?v:el.value;touched();}
+  else if(el.dataset.use!==undefined){M.devices[dev].pts[el.dataset.use][0]=v;touched();}
+});
+document.addEventListener("change",function(e){
+  var el=e.target;
+  if(el.id==="tplfile"&&el.files[0]){uploadTemplate(el.files[0]);el.value="";}
+});
+window.addEventListener("hashchange",function(){closeEditor(false);render();poll();});
+window.addEventListener("beforeunload",function(e){if(dirty||ioDirty){e.preventDefault();e.returnValue="";}});
+function tick(){$("clock").textContent=now();if($("local"))$("local").textContent=now();}
+tick();setInterval(tick,1000);
+setInterval(poll,3000);
+var saved=null;try{saved=localStorage.getItem("theme");}catch(e){}
+setTheme(saved||"light");
+json("/api/config").then(function(c){C=c;render();poll();}).catch(function(){$("view").textContent="Cannot reach the gateway. Reload the page.";});
+</script>
+</body>
+</html>

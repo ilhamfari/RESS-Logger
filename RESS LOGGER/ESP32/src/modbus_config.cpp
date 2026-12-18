@@ -284,9 +284,14 @@ static bool readOld(ModbusSystemConfig &cfg) {
     return ok;
 }
 
+static bool s_loaded_default = false;
+
+bool ModbusConfigManager::lastLoadWasDefault() { return s_loaded_default; }
+
 bool ModbusConfigManager::load(ModbusSystemConfig &cfg) {
     releaseOldNvsCopy();
     String reason;
+    s_loaded_default = false;
     if (readStored()) {
         cfg = s_stored_scratch.config;
         if (validate(cfg, reason)) return true;
@@ -299,6 +304,7 @@ bool ModbusConfigManager::load(ModbusSystemConfig &cfg) {
         Serial.printf("[MODBUS-CFG] Old config rejected: %s\r\n", reason.c_str());
     }
     Serial.println("[MODBUS-CFG] Using default configuration");
+    s_loaded_default = true;
     resetDefaults(cfg);
     return save(cfg);
 }
