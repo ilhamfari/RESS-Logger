@@ -76,6 +76,19 @@ void report(bool mqtt_connected) {
 
 bool lteEnabled(const SystemConfig &cfg) { return cfg.link_mode != LINK_WIFI_ONLY; }
 
+bool lteFirst(const SystemConfig &cfg) { return cfg.link_mode == LINK_LTE_THEN_WIFI; }
+
+bool setLteFirst(SystemConfig &cfg, bool first) {
+    if (!lteEnabled(cfg)) return false;
+    const uint8_t mode = first ? LINK_LTE_THEN_WIFI : LINK_WIFI_THEN_LTE;
+    if (cfg.link_mode == mode) return true;
+    cfg.link_mode = mode;
+    ++cfg.revision;                       // newer than the backup in the STM32
+    const bool stored = NVSConfigManager::saveConfig(cfg);
+    Restore::settingsChanged();
+    return stored;
+}
+
 bool switchLte(SystemConfig &cfg, bool on) {
     if (lteEnabled(cfg) == on) return true;
     cfg.link_mode = on ? LINK_WIFI_THEN_LTE : LINK_WIFI_ONLY;

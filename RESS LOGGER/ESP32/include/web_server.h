@@ -28,6 +28,8 @@ private:
     static void handleApiEthernet();
     static void handleSaveEthEsp();
     static void handleSaveLink4g();
+    static void handleSaveWifi();
+    static void handleSaveLinkOrder();
     static void handleSaveEthernet();
     static void handleRelayToggle();
     static void handleRestart();

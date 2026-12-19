@@ -119,8 +119,16 @@ def link():
     run([out / "t.exe"], out)
 
 
+def names():
+    """Host name and setup Wi-Fi name from the board ID."""
+    out = fresh("names")
+    run(ZIG + ["c++", "-std=gnu++17", f"-I{PROJECT / 'ESP32/include'}", HERE / "names/test.cpp",
+               PROJECT / "ESP32/src/device_name.cpp", "-o", "t.exe"], out)
+    run([out / "t.exe"], out)
+
+
 TESTS = {"clock": clock, "inputs": inputs, "flash_queue": flash_queue, "ethernet": ethernet, "two_chips": two_chips,
-         "link": link, "web": web}
+         "link": link, "names": names, "web": web}
 
 if __name__ == "__main__":
     failed = []

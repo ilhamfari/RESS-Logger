@@ -36,8 +36,10 @@ uint32_t s_last_check = 0;
  * cable to nothing, it does not, and every DNS or MQTT attempt that lwIP sends this way then waits for
  * seconds and holds up the web server. So: ask the gateway (ARP), and switch the interface off for a
  * while if it stays silent. */
-constexpr uint32_t GATEWAY_WAIT_MS = 20000UL;
-constexpr uint32_t HOLD_MS = 60000UL;
+constexpr uint32_t GATEWAY_WAIT_MS = 8000UL;    // an ARP answer takes milliseconds; asked once a second
+constexpr uint32_t HOLD_FIRST_MS = 5000UL;      // pause after a silent gateway: 5, 10, 20, 40, 60 s (then 60 s)
+constexpr uint32_t HOLD_MAX_MS = 60000UL;
+uint8_t s_gw_fails = 0;                // silent-gateway pauses in a row; cleared when the gateway answers
 volatile bool s_gw_known = false;      // set in the lwIP task
 bool s_gw_ok = false;
 bool s_keep = false;
@@ -210,13 +212,17 @@ void tick() {
     if (s_gw_known) {
         if (!s_gw_ok) Serial.println("[ETH] gateway answers: Ethernet is usable");
         s_gw_ok = true;
+        s_gw_fails = 0;
         if (!GatewayWiFi::isConnected()) tcpip_callback(restoreDns, nullptr);
     } else if (!s_gw_ok && !s_keep && now - s_ip_since > GATEWAY_WAIT_MS) {
         const EthFrames::Stats &fs = EthFrames::stats();
-        Serial.printf("[ETH] the gateway does not answer through the cable (frames to our MAC so far %lu, ARP %lu): Ethernet switched off for 60 s (Wi-Fi is used). ETHBR KEEP ON to keep it\r\n",
-                      (unsigned long)fs.unicast, (unsigned long)fs.arp);
+        uint32_t hold = HOLD_FIRST_MS << (s_gw_fails < 4 ? s_gw_fails : 4);
+        if (hold > HOLD_MAX_MS) hold = HOLD_MAX_MS;
+        if (s_gw_fails < 250) ++s_gw_fails;
+        Serial.printf("[ETH] the gateway does not answer through the cable (frames to our MAC so far %lu, ARP %lu): Ethernet switched off for %lu s, then tried again (Wi-Fi is used meanwhile). ETHBR KEEP ON to keep it\r\n",
+                      (unsigned long)fs.unicast, (unsigned long)fs.arp, (unsigned long)(hold / 1000UL));
         linkDown();
-        s_hold_until = (now + HOLD_MS) | 1U;
+        s_hold_until = (now + hold) | 1U;
         s_hold_why = 1;
     }
 }

@@ -236,6 +236,16 @@ Flash both boards first. Details in `HANDOVER.md` section 11.
 - [ ] The old four-way "Link mode" list is gone from the 4G page; Settings points to the Links page
 - [ ] Cleanup: the build still works without `w5500_app.c` (STM32 builds; PC test passes; flash the STM32 only if you want the new `ETH RAW` help text)
 - [ ] Unplug and plug in: the interface goes down and comes back; Wi-Fi and the rest unchanged
+- [ ] 19 Dec user feedback, open: `ress-gateway.local` over Ethernet with Wi-Fi off (diagnosis line added to `ETHBR`, flash and report)
+- [ ] Host name `ress-<boardID>.local` opens (Wi-Fi on; and over Ethernet with Wi-Fi off); the setup Wi-Fi is `RESS_<boardID>`; both follow a new board ID after the restart (built 19 Dec, ESP32 only, not flashed)
+- [ ] Links page: arrows swap Wi-Fi and 4G while 4G is on (grey while off), the order survives a restart; Ethernet stays on top; Edit buttons open Ethernet, Settings and 4G
+- [x] Ethernet behind a TP-Link in universal repeater mode, DHCP from the Huawei router: works (user, 19 Dec)
+- [ ] Two gateways with different board IDs on one network: each name opens its own gateway
+- [ ] Web layout: sidebar without Ethernet and 4G LTE; Links > Configure opens Ethernet, Wi-Fi, 4G with a back link (built 19 Dec, not seen in a browser)
+- [ ] Wi-Fi page: scan, SSID and password, Save and connect works without a restart; Settings has no Wi-Fi form
+- [ ] Ethernet comes up within about 15 s of power-on (router wait 8 s, pause 5/10/20/40/60 s); log `[ETH] ... switched off for N s`
+- [x] `ress-<boardID>.local` opens over Wi-Fi + Ethernet (user, 19 Dec)
+- [ ] `ress-<boardID>.local` over Ethernet with Wi-Fi not connected: FAILS on the board (19 Dec); skipped for now, see HANDOVER; use the IP address
 
 ### Replaced ESP32 (18 Dec 2026: user reported it works; the single steps were not written down)
 

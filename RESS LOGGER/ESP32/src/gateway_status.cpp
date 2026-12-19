@@ -2,8 +2,12 @@
 
 #include <WiFi.h>
 #include <esp_system.h>
+#include <esp_netif.h>
+#include <esp_netif_net_stack.h>
+#include <lwip/netif.h>
 
 #include "config.h"
+#include "device_name.h"
 #include "ec200.h"
 #include "mqtt_client.h"
 #include "ntp_time.h"
@@ -83,7 +87,7 @@ void printEthBridge() {
     const EthNet::Info n = EthNet::info();
     Serial.printf("\r\nETHERNET through the STM32 (bridge)\r\n");
     Serial.printf("  network interface    : %s, %s, IP %s mask %s gateway %s DNS %s (frames in %lu, out %lu)\r\n",
-                  n.held ? "SWITCHED OFF for a minute: the gateway did not answer" : n.linked ? (n.gateway_ok ? "up, gateway answers" : "up (cable)") : "down (no cable, or ETHBR OFF)", n.dhcp ? "DHCP" : "fixed address",
+                  n.held ? "SWITCHED OFF for a few seconds: the gateway did not answer" : n.linked ? (n.gateway_ok ? "up, gateway answers" : "up (cable)") : "down (no cable, or ETHBR OFF)", n.dhcp ? "DHCP" : "fixed address",
                   n.ip, n.mask, n.gw, n.dns, (unsigned long)n.frames_in, (unsigned long)n.frames_out);
     Serial.printf("  our MAC on the cable : %02X:%02X:%02X:%02X:%02X:%02X, reported to the STM32: %s\r\n", m[0], m[1], m[2],
                   m[3], m[4], m[5], EthFrames::enabled() ? "yes (every 10 s)" : "no (ETHBR OFF)");
@@ -91,6 +95,14 @@ void printEthBridge() {
                   (unsigned long)s.from_wire, (unsigned long)s.bytes, (unsigned long)s.unicast,
                   (unsigned long)s.broadcast, (unsigned long)s.arp, (unsigned long)s.ipv4, (unsigned long)s.other,
                   (unsigned long)s.dhcp, (unsigned long)s.bad);
+    {
+        // ress-gateway.local: does mDNS know our interface, does lwIP accept multicast on it?
+        esp_netif_t *ek = esp_netif_get_handle_from_ifkey("ETH_DEF");
+        struct netif *ln = ek != nullptr ? static_cast<struct netif *>(esp_netif_get_netif_impl(ek)) : nullptr;
+        Serial.printf("  ress-gateway.local   : mDNS questions seen %lu; interface ETH_DEF %s, multicast (IGMP) %s\r\n",
+                      (unsigned long)s.mdns, ek != nullptr ? "found" : "NOT found",
+                      ln != nullptr && (ln->flags & NETIF_FLAG_IGMP) ? "on" : "OFF");
+    }
     Serial.printf("  to the cable         : %lu frames given to the STM32 (%lu failed)\r\n", (unsigned long)s.to_wire,
                   (unsigned long)s.to_wire_failed);
     Serial.printf("  other STM32 lines    : %lu lost (the loop was too slow to take them)\r\n",
@@ -350,7 +362,7 @@ void GatewayStatus::printConnections() {
         Serial.printf("  Wi-Fi (router) : NOT connected ('%s'%s)\r\n", s_cfg ? s_cfg->wifi_ssid : "",
                       GatewayWiFi::isConnecting() ? ", trying" : "");
     }
-    Serial.printf("  Setup Wi-Fi    : '%s', IP %s, %u client(s)\r\n", DEFAULT_AP_SSID,
+    Serial.printf("  Setup Wi-Fi    : '%s', IP %s, %u client(s)\r\n", DeviceName::apSsid(),
                   WiFi.softAPIP().toString().c_str(), (unsigned)WiFi.softAPgetStationNum());
     uint8_t eth_state = 0;
     char eth_ip[16];
@@ -375,12 +387,12 @@ void GatewayStatus::printConnections() {
     Serial.printf("  MQTT           : %s\r\n", MQTTManager::isConnected() ? "connected" : "not connected");
     Serial.println("  Web page       :");
     if (wifi) Serial.printf("    http://%s   (router Wi-Fi)\r\n", WiFi.localIP().toString().c_str());
-    Serial.printf("    http://%s   (setup Wi-Fi '%s')\r\n", WiFi.softAPIP().toString().c_str(), DEFAULT_AP_SSID);
+    Serial.printf("    http://%s   (setup Wi-Fi '%s')\r\n", WiFi.softAPIP().toString().c_str(), DeviceName::apSsid());
     {
         const EthNet::Info n = EthNet::info();
         if (n.has_ip) Serial.printf("    http://%s   (Ethernet)\r\n", n.ip);
     }
-    Serial.println("    http://ress-gateway.local   (any of the above)");
+    Serial.printf("    http://%s.local   (any of the above; the name of this gateway)\r\n", DeviceName::host());
 }
 
 void GatewayStatus::tick() {

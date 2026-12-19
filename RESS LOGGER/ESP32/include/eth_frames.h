@@ -20,6 +20,7 @@ struct Stats {
     uint32_t broadcast;
     uint32_t arp, ipv4, other;
     uint32_t dhcp;           // UDP to port 68
+    uint32_t mdns;           // to the mDNS group (01:00:5E:00:00:FB): questions for ress-gateway.local
     uint32_t bad;            // damaged or the wrong size
     uint32_t to_wire;        // frames given to the STM32 to send
     uint32_t to_wire_failed;

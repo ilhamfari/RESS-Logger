@@ -113,6 +113,21 @@ int main() {
     cfg.link_mode = LINK_LTE_ONLY;                           /* an old "4G only" setting counts as on */
     CHECK(NetLink::lteEnabled(cfg));
     printf("4G switch ok\n");
+
+    /* the order of Wi-Fi and 4G: only while 4G is on; stored once per change; Ethernet is not in it */
+    cfg.link_mode = LINK_WIFI_ONLY; cfg.revision = 10; g_saved = 0;
+    CHECK(!NetLink::setLteFirst(cfg, true) && cfg.link_mode == LINK_WIFI_ONLY && g_saved == 0);   /* 4G off: refused */
+    cfg.link_mode = LINK_WIFI_THEN_LTE;
+    CHECK(!NetLink::lteFirst(cfg));
+    CHECK(NetLink::setLteFirst(cfg, true) && NetLink::lteFirst(cfg) && cfg.link_mode == LINK_LTE_THEN_WIFI && cfg.revision == 11 && g_saved == 1);
+    CHECK(NetLink::setLteFirst(cfg, true) && cfg.revision == 11 && g_saved == 1);                 /* same again: nothing stored */
+    CHECK(NetLink::setLteFirst(cfg, false) && !NetLink::lteFirst(cfg) && cfg.link_mode == LINK_WIFI_THEN_LTE && cfg.revision == 12);
+    CHECK(NetLink::lteEnabled(cfg));
+    cfg.link_mode = LINK_LTE_THEN_WIFI;
+    CHECK(NetLink::lteEnabled(cfg));                          /* 4G first still counts as on */
+    g_eth_usable = true; g_wifi = true;
+    CHECK(NetLink::via() == NetLink::Via::ETHERNET);          /* Ethernet stays on top whatever the order */
+    printf("link order setting ok\n");
     printf("link choice ok\n");
     return 0;
 }

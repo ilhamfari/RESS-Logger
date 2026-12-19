@@ -1,5 +1,6 @@
 #include "web_server.h"
 #include "config.h"
+#include "device_name.h"
 #include "ntp_time.h"
 #include "mqtt_client.h"
 #include "stm32_uart.h"
@@ -67,6 +68,8 @@ void WebServerManager::init(SystemConfig &cfg, ModbusSystemConfig &modbusCfg, Io
     s_server.on("/api/ethernet", HTTP_POST, handleSaveEthernet);
     s_server.on("/api/ethesp", HTTP_POST, handleSaveEthEsp);
     s_server.on("/api/link4g", HTTP_POST, handleSaveLink4g);
+    s_server.on("/api/wifisave", HTTP_POST, handleSaveWifi);
+    s_server.on("/api/linkorder", HTTP_POST, handleSaveLinkOrder);
     s_server.on("/modbus", HTTP_POST, handleSaveModbus);
     s_server.on("/relay", HTTP_POST, handleRelayToggle);
     s_server.on("/restart", HTTP_POST, handleRestart);
@@ -352,6 +355,45 @@ void WebServerManager::handleSaveLink4g() {
     s_server.send(200, "application/json", "{\"ok\":true}");
 }
 
+/* Wi-Fi to the router: SSID and password, applied at once (no restart). An empty password box keeps the
+ * stored one, unless the network is a different one. */
+void WebServerManager::handleSaveWifi() {
+    if (!s_server.hasArg("wifi_ssid") || s_server.arg("wifi_ssid").length() == 0 || s_server.arg("wifi_ssid").length() > 63) {
+        s_server.send(400, "text/plain", "The Wi-Fi name (SSID) must be 1 to 63 characters");
+        return;
+    }
+    const String pass = s_server.hasArg("wifi_pass") ? s_server.arg("wifi_pass") : String();
+    if (pass.length() > 63 || (pass.length() > 0 && pass.length() < 8)) {
+        s_server.send(400, "text/plain", "The Wi-Fi password must be 8 to 63 characters");
+        return;
+    }
+    const bool new_ssid = s_server.arg("wifi_ssid") != s_pcfg->wifi_ssid;
+    copyArg("wifi_ssid", s_pcfg->wifi_ssid, sizeof(s_pcfg->wifi_ssid));
+    copyPassword("wifi_pass", s_pcfg->wifi_pass, sizeof(s_pcfg->wifi_pass), new_ssid);
+    ++s_pcfg->revision;               // newer than the backup in the STM32
+    const bool stored = NVSConfigManager::saveConfig(*s_pcfg);
+    Restore::settingsChanged();
+    s_server.send(stored ? 200 : 500, stored ? "application/json" : "text/plain",
+                  stored ? "{\"ok\":true}" : "Could not store the setting");
+    GatewayWiFi::reconnect();         // after the answer: this page may be reached over that Wi-Fi
+}
+
+void WebServerManager::handleSaveLinkOrder() {
+    if (!s_server.hasArg("lte_first") || (s_server.arg("lte_first") != "0" && s_server.arg("lte_first") != "1")) {
+        s_server.send(400, "text/plain", "Unknown value");
+        return;
+    }
+    if (!NetLink::lteEnabled(*s_pcfg)) {
+        s_server.send(409, "text/plain", "Switch 4G on first");
+        return;
+    }
+    if (!NetLink::setLteFirst(*s_pcfg, s_server.arg("lte_first") == "1")) {
+        s_server.send(500, "text/plain", "Could not store the setting");
+        return;
+    }
+    s_server.send(200, "application/json", "{\"ok\":true}");
+}
+
 void WebServerManager::handleRestart() {
     s_server.send(200, "text/plain", "Restarting.");
     delay(1000);
@@ -398,9 +440,11 @@ void WebServerManager::handleApiStatus() {
     JsonObject sys = doc["sys"].to<JsonObject>();
     sys["fw"] = FIRMWARE_VERSION;
     sys["board_id"] = s_pcfg->board_id;
-    sys["wifi_ssid"] = is_sta ? s_pcfg->wifi_ssid : ("AP: " DEFAULT_AP_SSID);
+    sys["wifi_ssid"] = is_sta ? String(s_pcfg->wifi_ssid) : (String("AP: ") + DeviceName::apSsid());
     sys["rssi"] = is_sta ? WiFi.RSSI() : 0;
     sys["ip"] = activeIp();
+    sys["host"] = String(DeviceName::host()) + ".local";
+    sys["ap_ssid"] = DeviceName::apSsid();
     sys["via"] = NetLink::viaName();                     // "Ethernet", "Wi-Fi" or "none"
     {
         const EthNet::Info e = EthNet::info();           // the ESP32's own Ethernet address (web, MQTT)
@@ -410,6 +454,7 @@ void WebServerManager::handleApiStatus() {
         sys["eth_hold"] = e.hold_s;                      // seconds Ethernet is paused; 0 = not paused
         sys["eth_why"] = e.hold_why;                     // 1 gateway silent, 2 no internet through the cable
         sys["lte_on"] = NetLink::lteEnabled(*s_pcfg);    // the 4G switch
+        sys["lte_first"] = NetLink::lteFirst(*s_pcfg);   // order of Wi-Fi and 4G (Ethernet is always first)
     }
     sys["wifi_on"] = GatewayWiFi::stationEnabled();      // false: switched off by the user
     sys["wifi_up"] = GatewayWiFi::isConnected();

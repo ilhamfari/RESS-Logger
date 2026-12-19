@@ -4,6 +4,7 @@
 #include <esp_task_wdt.h>
 
 #include "config.h"
+#include "device_name.h"
 #include "nvs_config.h"
 #include "ntp_time.h"
 #include "stm32_uart.h"
@@ -180,11 +181,14 @@ void setup() {
 
     // 3. Keep the configuration AP available while the station connects in
     // the background with bounded attempts and exponential retry backoff.
+    DeviceName::init(g_cfg.board_id);   // host name and setup Wi-Fi name from the board ID
     GatewayWiFi::init(g_cfg);
 
     // 4. Start mDNS
-    if (MDNS.begin("ress-gateway")) {
-        Serial.println("[MDNS] Responder started: http://ress-gateway.local");
+    if (MDNS.begin(DeviceName::host())) {
+        MDNS.setInstanceName(g_cfg.board_id);
+        MDNS.addService("http", "tcp", 80);       // lets a scanner list every gateway on the network
+        Serial.printf("[MDNS] Responder started: http://%s.local\r\n", DeviceName::host());
     }
 
     // 5. Setup background NTP synchronization

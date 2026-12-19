@@ -1,4 +1,5 @@
 #include "gateway_wifi.h"
+#include "device_name.h"
 
 #include <WiFi.h>
 
@@ -36,11 +37,11 @@ bool deadlineReached(uint32_t now, uint32_t deadline) {
 
 bool startAccessPoint() {
     s_last_ap_attempt_ms = millis();
-    s_ap_started = WiFi.softAP(DEFAULT_AP_SSID, DEFAULT_AP_PASS, 1, false, 4);
+    s_ap_started = WiFi.softAP(DeviceName::apSsid(), DEFAULT_AP_PASS, 1, false, 4);
 
     Serial.printf("[AP] Start=%s, SSID=%s, IP=%s, requested_channel=1\r\n",
                   s_ap_started ? "OK" : "FAILED",
-                  DEFAULT_AP_SSID,
+                  DeviceName::apSsid(),
                   WiFi.softAPIP().toString().c_str());
     return s_ap_started;
 }
@@ -77,6 +78,7 @@ void GatewayWiFi::init(const SystemConfig &cfg) {
     WiFi.persistent(false);
     WiFi.setAutoReconnect(false);
     WiFi.setSleep(false);
+    WiFi.setHostname(DeviceName::host());       // the name the router shows for this gateway
     WiFi.mode(WIFI_AP_STA);
     delay(100);
 
@@ -97,6 +99,13 @@ void GatewayWiFi::setStationEnabled(bool enabled) {
         WiFi.disconnect(false, false);
         s_state = StationState::IDLE;
     }
+}
+
+void GatewayWiFi::reconnect() {
+    s_retry_delay_ms = INITIAL_RETRY_MS;
+    if (!s_station_enabled) return;                  // switched off: the new values are used when it is switched on
+    WiFi.disconnect(false, false);
+    startStationAttempt();
 }
 
 bool GatewayWiFi::switchStation(SystemConfig &cfg, bool enabled) {

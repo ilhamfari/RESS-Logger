@@ -17,6 +17,8 @@ public:
     // Switch the connection to the router on or off at once. The setup access
     // point stays on, so the web page can always be reached over it.
     static void setStationEnabled(bool enabled);
+    // New SSID or password stored: leave the router and connect again with them (setup AP stays on).
+    static void reconnect();
     // Same, and stores it: NVS, a new settings revision and the backup in the STM32.
     static bool switchStation(SystemConfig &cfg, bool enabled);
     static bool stationEnabled();

@@ -154,7 +154,7 @@ GitHub menjelaskan Release sebagai tempat untuk mendistribusikan software dan fi
 
 URL yang diisi di web ESP32 adalah URL manifest, bukan URL langsung `firmware.bin`.
 
-1. Hubungkan laptop/ponsel ke AP `RESS_GATEWAY_AP`, atau gunakan IP ESP32 pada router.
+1. Hubungkan laptop/ponsel ke AP `RESS_<boardID>` (nama board ID, mis. `RESS_RB261107RFT001`), atau gunakan IP ESP32 pada router.
 2. Buka:
 
    ```text

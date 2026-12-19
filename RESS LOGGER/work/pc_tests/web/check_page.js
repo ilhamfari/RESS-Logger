@@ -265,4 +265,59 @@ assert.strictEqual(wifiBody, "on=0");
 click({ lte4g: "1" });
 assert.strictEqual(lteSwBody, "on=1");
 
+// order: Wi-Fi before 4G by default; 4G first when set; arrows only while 4G is on; Edit buttons; own name shown
+let lx = linksStatus({ via: "Ethernet", eth_up: true, eth_ip: "192.168.1.101", lte_on: true, lte_first: false, host: "ress-rb1.local", ap_ssid: "RESS_RB1" });
+assert(lx.indexOf("<td>Wi-Fi</td>") < lx.indexOf("<td>4G</td>") && !lx.includes("disabled") && lx.includes('data-go="ethernet"') && lx.includes('data-go="wifi"') && lx.includes(">Configure<") && lx.includes("<th>Priority</th>") && lx.includes('data-go="lte"'));
+assert(lx.includes("http://ress-rb1.local") && lx.includes("RESS_RB1"));
+assert.strictEqual((lx.match(/data-lorder="1"/g) || []).length, 2);   /* both arrows swap the two: 4G first */
+let ly = linksStatus({ via: "Ethernet", eth_up: true, eth_ip: "192.168.1.101", lte_on: true, lte_first: true });
+assert((ly.match(/data-lorder="0"/g) || []).length === 2);
+assert(ly.indexOf("<td>4G</td>") < ly.indexOf("<td>Wi-Fi</td>") && ly.indexOf("<td>Ethernet</td>") < ly.indexOf("<td>4G</td>"));
+let lz = linksStatus({ via: "Ethernet", eth_up: true, eth_ip: "192.168.1.101", lte_on: false, lte_first: true });
+assert(lz.indexOf("<td>Wi-Fi</td>") < lz.indexOf("<td>4G</td>") && (lz.match(/data-lorder="[01]" title="Switch 4G on to change the order" disabled/g) || []).length === 2);
+// the arrow sends the wanted order; Edit goes to the page
+linksStatus({ via: "Ethernet", eth_up: true, eth_ip: "192.168.1.101", lte_on: true, lte_first: false });
+let ordBody = null;
+ctx.fetch = (url, opt) => { if (url === "/api/linkorder") ordBody = opt.body.toString(); return Promise.resolve({ ok: true }); };
+click({ lorder: "1" });
+assert.strictEqual(ordBody, "lte_first=1");
+click({ go: "ethernet" });
+assert.strictEqual(ctx.location.hash, "ethernet");
+// the dashboard shows the name of this gateway
+ctx.status = { sys: sys({ host: "ress-rb1.local" }), modbus: [], relays: {}, io: [] };
+assert(run("S=status;ipList(S.sys)").includes("http://ress-rb1.local") && !run("S=status;ipList(S.sys)").includes("ress-gateway"));
+
+// sidebar: Ethernet, 4G and Wi-Fi are reached from Links, not from the sidebar
+const nav = () => el("nav").innerHTML;
+for (const hash of ["#links", "#ethernet", "#lte", "#wifi"]) {
+  ctx.location.hash = hash;
+  run("C={ip:'1',rssi:-50,mode:'m',board_id:'B',wifi_on:true,tz:0,wifi_ssid:'x',csrf:'x'};render()");
+  assert(!nav().includes('href="#ethernet"') && !nav().includes('href="#lte"') && !nav().includes('href="#wifi"'), hash);
+  assert(nav().includes('href="#links" class="on"'), hash + " keeps Links lit");
+  assert(["Dashboard", "Devices", "Analog-Digital", "Links", "Settings", "System"].every((n) => nav().includes(n)));
+}
+ctx.location.hash = "#ethernet"; run("render()");
+assert(view().includes('class="back" href="#links"') && el("title").textContent === "Links / Ethernet");
+ctx.location.hash = "#lte"; run("render()");
+assert(view().includes('class="back" href="#links"') && el("title").textContent === "Links / 4G LTE");
+// the Wi-Fi page: status, scan, name and password, one save button; Settings has no Wi-Fi form any more
+ctx.location.hash = "#wifi";
+ctx.status = { sys: sys({ wifi_up: true, wifi_ssid: "Plant", wifi_ip: "192.168.1.20", rssi: -60 }), modbus: [], relays: {}, io: [] };
+run("C={ip:'1',rssi:-50,mode:'m',board_id:'B',wifi_on:true,tz:0,wifi_ssid:'Plant',wifi_pass_set:true,csrf:'x'};S=status;render()");
+let wp = view();
+assert(wp.includes("Wi-Fi to the router") && wp.includes('class="back"') && wp.includes('name="wifi_ssid"') && wp.includes('name="wifi_pass"') && wp.includes('data-scan="1"') && wp.includes('data-wifisave="1"'));
+assert(wp.includes("Connected") && wp.includes("192.168.1.20") && wp.includes("-60 dBm") && wp.includes('data-wifi="1"') && wp.includes("leave empty to keep current"));
+assert.strictEqual(el("title").textContent, "Links / Wi-Fi");
+ctx.location.hash = "#settings";
+run("render()");
+assert(!view().includes("wifi_ssid") && !view().includes("wifi_pass") && view().includes('href="#links"') && view().includes("mqtt_server"));
+// saving the Wi-Fi settings posts the two boxes to /api/wifisave and keeps the page
+ctx.location.hash = "#wifi"; run("render()");
+let wifiSave = null;
+ctx.fetch = (url, opt) => { if (url === "/api/wifisave") wifiSave = opt.body.toString(); return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) }); };
+const boxes = [{ name: "wifi_ssid", value: "NewNet" }, { name: "wifi_pass", value: "secret123" }];
+ctx.document.querySelectorAll = () => boxes;
+click({ wifisave: "1" });
+assert.strictEqual(wifiSave, "wifi_ssid=NewNet&wifi_pass=secret123");
+
 console.log("web page checks ok");

@@ -48,6 +48,7 @@ void onFrame(const uint8_t *f, size_t n) {
     static const uint8_t bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
     if (memcmp(f, s_mac, 6) == 0) ++s_stats.unicast;
     else if (memcmp(f, bcast, 6) == 0) ++s_stats.broadcast;
+    else if (f[0] == 0x01 && f[1] == 0x00 && f[2] == 0x5E && f[3] == 0x00 && f[4] == 0x00 && f[5] == 0xFB) ++s_stats.mdns;
 
     const uint16_t type = static_cast<uint16_t>((f[12] << 8) | f[13]);
     if (type == 0x0806) {
